@@ -1,9 +1,9 @@
 //! Runs a program, then keeps going until there is nothing to wait for.
 
 use crate::{
-    files::{self, FileOperation, Options},
     graph::{self, Module},
     jsc::{Context, Exception, Native, Value},
+    system::SystemRequest,
 };
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value as Json, json};
@@ -17,17 +17,16 @@ use std::{
 };
 use url::Url;
 
-pub fn run(file: &str, options: Options) -> Result<()> {
-    files::set_options(options);
-
+/// `arguments` are the program's own, for `process.argv`.
+pub fn run(file: &str, arguments: &[String]) -> Result<()> {
     let context = Context::new();
-    execute(&context, file).map_err(|error| anyhow!(tidy(&format!("{error:#}"))))
+    execute(&context, file, arguments).map_err(|error| anyhow!(tidy(&format!("{error:#}"))))
 }
 
-fn execute(context: &Context, file: &str) -> Result<()> {
-    let prelude = Prelude::new(context)?;
-
+fn execute(context: &Context, file: &str, arguments: &[String]) -> Result<()> {
     let entry = graph::entry(file)?;
+    let prelude = Prelude::new(context, &argv(&entry, arguments)?)?;
+
     let mut modules = graph::load(&entry, &[])?;
     prelude.start(&modules, &entry)?;
     prelude.call("watch", &[entry.as_str()])?;
@@ -38,6 +37,13 @@ fn execute(context: &Context, file: &str) -> Result<()> {
         "" => Ok(()),
         stuck => bail!("nothing left to do, but a top-level await is still waiting in {stuck}"),
     }
+}
+
+/// What Node calls `process.argv`: the runtime, the program, then its arguments.
+fn argv(entry: &Url, arguments: &[String]) -> Result<Vec<String>> {
+    let program = entry.to_file_path().expect("the entry is a file");
+    let paths = [env::current_exe()?, program].map(|path| path.to_string_lossy().into_owned());
+    Ok([&paths, arguments].concat())
 }
 
 /// The event loop: deal with requests, sleep until the next timer, repeat.
@@ -167,14 +173,6 @@ impl Native for Exit {
     }
 }
 
-struct WorkingDirectory;
-
-impl Native for WorkingDirectory {
-    fn call(_: Vec<String>) -> String {
-        env::current_dir().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default()
-    }
-}
-
 /// The object that `js/prelude.js` returns.
 struct Prelude<'c> {
     context: &'c Context,
@@ -182,20 +180,20 @@ struct Prelude<'c> {
 }
 
 impl<'c> Prelude<'c> {
-    fn new(context: &'c Context) -> Result<Self> {
+    fn new(context: &'c Context, argv: &[String]) -> Result<Self> {
         let run = |script: &str, name: &str, arguments: &[&Value<'c>]| {
             let function = context.evaluate(script, name)?;
             context.call(&function, arguments)
         };
         let write = context.function::<Write>("write");
         let exit = context.function::<Exit>("exit");
-        let file = context.function::<FileOperation>("file");
-        let cwd = context.function::<WorkingDirectory>("workingDirectory");
+        let system = context.function::<SystemRequest>("system");
+        let argv = context.string(&Json::from(argv).to_string());
         let request = context.function::<QueueRequest>("request");
 
         let text = run(include_str!("js/text.js"), "zut:text", &[])?;
         let node =
-            run(include_str!("js/node.js"), "zut:node", &[&text, &file, &write, &exit, &cwd])?;
+            run(include_str!("js/node.js"), "zut:node", &[&text, &system, &write, &exit, &argv])?;
         let object =
             run(include_str!("js/prelude.js"), "zut:prelude", &[&text, &node, &write, &request])?;
 

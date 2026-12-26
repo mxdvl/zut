@@ -94,13 +94,13 @@ fn files_work_like_nodes() {
             .unwrap()
     };
 
-    for flags in [&[][..], &["--allow-read"]] {
+    for flags in [&[][..], &["--avec-env"]] {
         let stderr = String::from_utf8(run(flags).stderr).unwrap();
-        assert!(stderr.contains("EACCES: this needs --allow-write"), "{stderr}");
+        assert!(stderr.contains("EACCES: this needs --avec-fs"), "{stderr}");
         assert!(stderr.contains("files.js:13"), "{stderr}");
     }
 
-    let output = run(&["--allow-read", "--allow-write"]);
+    let output = run(&["--avec-fs"]);
     fs::remove_dir_all(&directory).unwrap();
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
     let expected = [
@@ -148,12 +148,46 @@ fn text_bytes_and_exit_codes() {
 
 #[test]
 fn reading_needs_permission() {
-    fails(&["run", "read.js"], &["EACCES: this needs --allow-read", "read.js:3"]);
+    fails(&["run", "read.js"], &["EACCES: this needs --avec-fs", "read.js:3"]);
 
-    let output = zut(&["run", "--allow-read", "read.js"]);
+    let output = zut(&["run", "--avec-fs", "read.js"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let expected = r#"["a.js", "b.js", "main.js", "slow.js"]"#;
     assert_eq!(stdout, format!("{expected}\nthrow new Error(\"too early\");\n30 30\n"));
+}
+
+#[test]
+fn arguments_go_to_the_program() {
+    let output = zut(&["run", "arguments.js", "one", "--avec-fs", "--two"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout, "[\"one\", \"--avec-fs\", \"--two\"] true\n");
+}
+
+#[test]
+fn environment_needs_permission() {
+    let run = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_zut"))
+            .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"))
+            .env("ZUT_TEST", "set")
+            .args([&["run"], flags, &["environment.js"]].concat())
+            .output()
+            .unwrap()
+    };
+
+    let stderr = String::from_utf8(run(&["--avec-fs"]).stderr).unwrap();
+    assert!(stderr.contains("this needs --avec-env"), "{stderr}");
+    assert!(stderr.contains("environment.js:3"), "{stderr}");
+
+    for flags in [["--avec-env"], ["--avec-tout"]] {
+        let stdout = String::from_utf8(run(&flags).stdout).unwrap();
+        assert_eq!(stdout, "set false\nchanged\n");
+    }
+}
+
+#[test]
+fn flags_are_checked() {
+    fails(&["run", "--sans-souci", "show.js"], &["unknown flag --sans-souci", "--avec-tout"]);
+    fails(&["run", "--avec-fs"], &["nothing to run"]);
 }
 
 #[test]

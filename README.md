@@ -6,7 +6,7 @@ A small JavaScript runtime for Gleam, written in Rust on JavaScriptCore. Inspire
 
 ```sh
 mise install
-mise run zut -- run --allow-write examples/hello.js
+mise run zut -- run --avec-fs examples/hello.js
 ```
 
 [mise](https://mise.jdx.dev/) installs the tools, but not JavaScriptCore. On Debian and Ubuntu, get it with `apt install libjavascriptcoregtk-4.1-dev`. macOS already has it.
@@ -31,7 +31,25 @@ Ordinary Gleam packages, such as `simplifile`, work unchanged. Zut has no API of
 - `console`, `process`, `setTimeout`, `clearTimeout`, `TextEncoder`, `TextDecoder`, `atob` and `btoa`
 - uncaught errors that point at the right line
 
-Files are off limits without `--allow-read` or `--allow-write`. Programs see the same `EACCES` error that the system would give. Loading modules never needs a flag.
+## Permissions
+
+A program can't reach the outside world unless you say so:
+
+| Flag | What it gives |
+| --- | --- |
+| `--avec-fs` | files, and the working directory |
+| `--avec-env` | environment variables |
+| `--avec-tout` | everything |
+
+```sh
+zut run --avec-fs main.js --name Zut
+```
+
+Flags for Zut go before the file. Everything after it goes to the program, and never needs a flag, because you typed it yourself. Printing and loading modules don't need one either.
+
+Without `--avec-fs`, programs see the same `EACCES` error that the system would give. Without `--avec-env`, reading any variable is an error, so a missing flag is never mistaken for a missing variable.
+
+There is no `--avec-net` yet, because Zut has no network access to allow.
 
 ## What doesn't
 

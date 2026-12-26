@@ -1,19 +1,25 @@
 //! `zut run hello.js`: load the modules, then run them.
 
-mod files;
 mod graph;
 mod jsc;
+mod permissions;
 mod runtime;
+mod system;
 mod wrap;
 
-use anyhow::{Result, bail};
-use files::{Options, Permission};
+use anyhow::{Context, Result, bail};
+use permissions::Permission;
 use std::{env, process::ExitCode};
 
 const USAGE: &str = "\
 Zut, last alphabetically
 
-Usage: zut run [--allow-read] [--allow-write] <file>";
+Usage: zut run [flags] <file> [arguments for the program]
+
+A program can't use any of these without its flag:
+  --avec-fs    files, and the working directory
+  --avec-env   environment variables
+  --avec-tout  everything";
 
 fn main() -> ExitCode {
     match run(env::args().skip(1).collect()) {
@@ -25,23 +31,26 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: Vec<String>) -> Result<()> {
-    let (flags, words): (Vec<&str>, Vec<&str>) =
-        args.iter().map(String::as_str).partition(|arg| arg.starts_with("--"));
-
-    let known = ["--allow-read", "--allow-write"];
-    if let Some(unknown) = flags.iter().find(|flag| !known.contains(flag)) {
-        bail!("unknown flag {unknown}\n\n{USAGE}");
-    }
-
-    let permission = |flag: &str| match flags.contains(&flag) {
-        true => Permission::Allowed,
-        false => Permission::Denied,
+fn run(arguments: Vec<String>) -> Result<()> {
+    let Some(("run", rest)) = arguments.split_first().map(|(word, rest)| (word.as_str(), rest))
+    else {
+        bail!("nothing to run\n\n{USAGE}");
     };
-    let options = Options { read: permission("--allow-read"), write: permission("--allow-write") };
 
-    match words.as_slice() {
-        ["run", file] => runtime::run(file, options),
-        _ => bail!("nothing to run\n\n{USAGE}"),
-    }
+    // Our flags come before the file. Everything after it is for the program.
+    let flags = rest.iter().take_while(|word| word.starts_with("--")).count();
+    let (flags, rest) = rest.split_at(flags);
+    let (file, arguments) =
+        rest.split_first().with_context(|| format!("nothing to run\n\n{USAGE}"))?;
+
+    let permissions = flags
+        .iter()
+        .map(|flag| {
+            Permission::from_flag(flag).with_context(|| format!("unknown flag {flag}\n\n{USAGE}"))
+        })
+        .collect::<Result<Vec<_>>>()?
+        .concat();
+
+    permissions::allow(permissions);
+    runtime::run(file, arguments)
 }
