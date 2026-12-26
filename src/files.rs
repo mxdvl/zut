@@ -1,90 +1,171 @@
-//! Everything that touches the disk on a program's behalf.
+//! The file operations behind `node:fs`. Each one blocks until it is done.
 //!
-//! Each function checks its permission here, in Rust, so JavaScript can't skip it.
+//! Permissions are checked here, in Rust, so JavaScript can't skip them.
 
-use crate::{
-    jsc::Native,
-    runtime::{Options, Permission},
-};
+use crate::jsc::Native;
+use nix::errno::Errno;
 use serde_json::{Value as Json, json};
-use std::cell::Cell;
-use tokio::fs;
+use std::{
+    cell::Cell,
+    fs::{self, File, FileTimes, Metadata, OpenOptions, Permissions},
+    io::{self, Write},
+    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    time::{Duration, SystemTime},
+};
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Permission {
+    Allowed,
+    Denied,
+}
+
+#[derive(Clone, Copy)]
+pub struct Options {
+    pub read: Permission,
+    pub write: Permission,
+}
 
 thread_local! {
-    pub static OPTIONS: Cell<Options> =
+    static OPTIONS: Cell<Options> =
         const { Cell::new(Options { read: Permission::Denied, write: Permission::Denied }) };
 }
 
-/// What an operation sends back: a value, or the message of an `Error`.
-pub type Outcome = Result<Json, String>;
-
-pub enum FileOperation {
-    ReadText(String),
-    ReadDirectory(String),
-    WriteText(String, String),
+pub fn set_options(options: Options) {
+    OPTIONS.set(options);
 }
 
-impl FileOperation {
-    pub async fn run(self) -> Outcome {
-        match self {
-            Self::ReadText(path) => {
-                may_read(&path)?;
-                let text = fs::read_to_string(&path).await.map_err(cannot("read", &path))?;
-                Ok(Json::from(text))
-            }
-            Self::ReadDirectory(path) => {
-                may_read(&path)?;
-                let names = names_in(&path).await.map_err(cannot("read", &path))?;
-                Ok(Json::from(names))
-            }
-            Self::WriteText(path, text) => {
-                may_write(&path)?;
-                fs::write(&path, text).await.map_err(cannot("write to", &path))?;
-                Ok(Json::Null)
-            }
-        }
-    }
-}
+/// Called from JavaScript as `file(operation, arguments)`, with JSON both ways.
+pub struct FileOperation;
 
-/// The names in a directory, sorted because the system's order is arbitrary.
-async fn names_in(path: &str) -> std::io::Result<Vec<String>> {
-    let mut entries = fs::read_dir(path).await?;
-    let mut names = Vec::new();
-    while let Some(entry) = entries.next_entry().await? {
-        names.push(entry.file_name().to_string_lossy().into_owned());
-    }
-    names.sort();
-    Ok(names)
-}
-
-pub struct ReadTextSync;
-
-impl Native for ReadTextSync {
+impl Native for FileOperation {
     fn call(arguments: Vec<String>) -> String {
-        let path = arguments.first().map(String::as_str).unwrap_or_default();
-        let read = || std::fs::read_to_string(path).map_err(cannot("read", path));
+        let [operation, json] = arguments.as_slice() else { return String::new() };
+        let arguments: Json = serde_json::from_str(json).unwrap_or_default();
 
-        match may_read(path).and_then(|()| read()) {
-            Ok(text) => json!({ "text": text }).to_string(),
-            Err(message) => json!({ "error": message }).to_string(),
+        let outcome = check_permission(operation).and_then(|()| {
+            run(operation, &arguments)
+                .map_err(|error| Failure { code: code(&error), reason: error.to_string() })
+        });
+        match outcome {
+            Ok(value) => json!({ "value": value }),
+            Err(Failure { code, reason }) => json!({
+                "code": code,
+                "message": format!("{code}: {reason}, {operation} {}", arguments[0]),
+            }),
+        }
+        .to_string()
+    }
+}
+
+struct Failure {
+    code: String,
+    reason: String,
+}
+
+fn check_permission(operation: &str) -> Result<(), Failure> {
+    let Options { read, write } = OPTIONS.get();
+    let needed: &[(Permission, &str)] = match operation {
+        "read" | "readDirectory" | "stat" | "lstat" => &[(read, "--allow-read")],
+        "copy" | "link" => &[(read, "--allow-read"), (write, "--allow-write")],
+        _ => &[(write, "--allow-write")],
+    };
+
+    match needed.iter().find(|(permission, _)| *permission == Permission::Denied) {
+        None => Ok(()),
+        Some((_, flag)) => {
+            Err(Failure { code: "EACCES".to_string(), reason: format!("this needs {flag}") })
         }
     }
 }
 
-fn may_read(path: &str) -> Result<(), String> {
-    match OPTIONS.get().read {
-        Permission::Allowed => Ok(()),
-        Permission::Denied => Err(format!("reading {path} needs --allow-read")),
+fn run(operation: &str, arguments: &Json) -> io::Result<Json> {
+    let text = |index: usize| arguments[index].as_str().unwrap_or_default();
+    let path = text(0);
+
+    match operation {
+        "read" => return Ok(Json::from(to_binary_string(&fs::read(path)?))),
+        "readDirectory" => return names_in(path),
+        "stat" => return Ok(describe(&fs::metadata(path)?)),
+        "lstat" => return Ok(describe(&fs::symlink_metadata(path)?)),
+        "write" => fs::write(path, from_binary_string(text(1)))?,
+        "append" => OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)?
+            .write_all(&from_binary_string(text(1)))?,
+        "makeDirectory" => fs::create_dir(path)?,
+        "makeDirectories" => fs::create_dir_all(path)?,
+        "remove" => fs::remove_file(path)?,
+        "removeAll" => match fs::symlink_metadata(path)?.is_dir() {
+            true => fs::remove_dir_all(path)?,
+            false => fs::remove_file(path)?,
+        },
+        "rename" => fs::rename(path, text(1))?,
+        "copy" => fs::copy(path, text(1)).map(|_| ())?,
+        "link" => fs::hard_link(path, text(1))?,
+        "symlink" => symlink(path, text(1))?,
+        "changeMode" => {
+            let mode = arguments[1].as_u64().unwrap_or_default() as u32;
+            fs::set_permissions(path, Permissions::from_mode(mode))?;
+        }
+        "changeTimes" => {
+            let times = FileTimes::new()
+                .set_accessed(time(&arguments[1]))
+                .set_modified(time(&arguments[2]));
+            File::open(path)?.set_times(times)?;
+        }
+        unknown => return Err(io::Error::other(format!("unknown operation {unknown}"))),
+    }
+    Ok(Json::Null)
+}
+
+/// Sorted, because the system's own order is arbitrary.
+fn names_in(path: &str) -> io::Result<Json> {
+    let mut names = fs::read_dir(path)?
+        .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
+        .collect::<io::Result<Vec<String>>>()?;
+    names.sort();
+    Ok(Json::from(names))
+}
+
+/// The fields of Node's `fs.Stats` that programs use, under the same names.
+fn describe(metadata: &Metadata) -> Json {
+    let milliseconds =
+        |seconds: i64, nanoseconds: i64| seconds as f64 * 1e3 + nanoseconds as f64 / 1e6;
+
+    json!({
+        "dev": metadata.dev(),
+        "ino": metadata.ino(),
+        "mode": metadata.mode(),
+        "nlink": metadata.nlink(),
+        "uid": metadata.uid(),
+        "gid": metadata.gid(),
+        "size": metadata.size(),
+        "atimeMs": milliseconds(metadata.atime(), metadata.atime_nsec()),
+        "mtimeMs": milliseconds(metadata.mtime(), metadata.mtime_nsec()),
+        "ctimeMs": milliseconds(metadata.ctime(), metadata.ctime_nsec()),
+    })
+}
+
+fn time(milliseconds: &Json) -> SystemTime {
+    let milliseconds = milliseconds.as_f64().unwrap_or_default().max(0.0);
+    SystemTime::UNIX_EPOCH + Duration::from_secs_f64(milliseconds / 1e3)
+}
+
+/// "ENOENT" and so on, which is what programs look at.
+fn code(error: &io::Error) -> String {
+    match error.raw_os_error() {
+        Some(number) => format!("{:?}", Errno::from_raw(number)),
+        None => "EINVAL".to_string(),
     }
 }
 
-fn may_write(path: &str) -> Result<(), String> {
-    match OPTIONS.get().write {
-        Permission::Allowed => Ok(()),
-        Permission::Denied => Err(format!("writing to {path} needs --allow-write")),
-    }
+// Bytes cross into JavaScript as strings with one character per byte.
+
+fn to_binary_string(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| char::from(*byte)).collect()
 }
 
-fn cannot(verb: &str, path: &str) -> impl Fn(std::io::Error) -> String {
-    move |error| format!("can't {verb} {path}: {error}")
+fn from_binary_string(text: &str) -> Vec<u8> {
+    text.chars().map(|character| character as u8).collect()
 }

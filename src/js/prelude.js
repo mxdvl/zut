@@ -1,10 +1,10 @@
 // The JavaScript half of the runtime. Rust evaluates this once, calls it with
 // a few functions of its own, and keeps the object that comes back. Programs
-// can't reach any of it except through globals and `zut:` modules.
-(function (text, write, exit, readTextFileSync, request) {
+// can't reach any of it except through globals.
+(function (text, builtIns, write, request) {
   "use strict";
 
-  // Operations: ask Rust for something, and hear back through `settle`.
+  // Requests: ask Rust for something, and get called back with the same id.
 
   const pending = new Map();
   let nextId = 1;
@@ -16,23 +16,10 @@
     return id;
   };
 
-  const promise = (name, args) => {
-    // Made now rather than on failure, so that its stack shows the caller.
-    const error = new Error();
-    return new Promise((resolve, reject) =>
-      start(name, args, {
-        resolve,
-        reject: (message) => reject(Object.assign(error, { message })),
-      }),
-    );
-  };
-
-  const settle = (id, outcome, json) => {
+  const finish = (id) => {
     const callbacks = pending.get(Number(id));
     pending.delete(Number(id));
-    const value = JSON.parse(json);
-    if (outcome === "resolve") callbacks?.resolve(value);
-    else callbacks?.reject(value);
+    return callbacks;
   };
 
   const fail = (error) => {
@@ -41,26 +28,6 @@
 
   const describeError = (error) =>
     error instanceof Error ? `${error}\n${error.stack}` : `Uncaught ${show(error)}`;
-
-  // Built-in modules. Each one also needs listing in `graph.rs`.
-
-  const readTextFile = (path) => promise("readTextFile", [String(path)]);
-  const readDirectory = (path) => promise("readDirectory", [String(path)]);
-  const writeTextFile = (path, text) =>
-    promise("writeTextFile", [String(path), String(text)]);
-
-  const readFileSync = (path) => {
-    const { text, error } = JSON.parse(readTextFileSync(path));
-    if (error !== undefined) throw new Error(error);
-    return text;
-  };
-
-  const builtIns = {
-    "zut:fs": { readTextFile, readDirectory, writeTextFile },
-    // Just enough for Gleam's test runner. These always give text, not bytes.
-    "node:fs": { readFileSync },
-    "node:fs/promises": { readdir: readDirectory, readFile: readTextFile },
-  };
 
   // Modules: `define` them all, then `setUp`, then `run`.
 
@@ -165,16 +132,26 @@
     return module.steps.next().finally(() => void unfinished.delete(module.id));
   };
 
-  // `import()`: Rust loads and starts the module, then calls `finishImport`.
+  // `import()`: Rust loads and starts the module, then calls one of these.
 
-  const importFrom = (importer) => (specifier) =>
-    promise("import", [String(specifier), importer]);
+  const importFrom = (importer) => (specifier) => {
+    // Made now rather than on failure, so that its stack shows the caller.
+    const error = new Error();
+    return new Promise((resolve, reject) =>
+      start("import", [String(specifier), importer], {
+        resolve,
+        reject,
+        refuse: (message) => reject(Object.assign(error, { message })),
+      }),
+    );
+  };
 
   const finishImport = (id, url) => {
-    const { resolve, reject } = pending.get(Number(id));
-    pending.delete(Number(id));
+    const { resolve, reject } = finish(id);
     Promise.resolve(finished.get(url)).then(() => resolve(exportsOf(url)), reject);
   };
+
+  const refuseImport = (id, message) => finish(id).refuse(message);
 
   // Showing values, for `console`.
 
@@ -217,14 +194,9 @@
       warn: printer("stderr"),
       error: printer("stderr"),
     },
+    process: builtIns["node:process"].default,
     setTimeout: (callback, delay = 0, ...args) =>
-      start("sleep", [Number(delay)], { resolve: () => callback(...args) }),
-    // Gleam programs print through `process` when it exists.
-    process: {
-      exit: (code = 0) => exit(code),
-      stdout: { write: (text) => write("stdout", text) },
-      stderr: { write: (text) => write("stderr", text) },
-    },
+      start("sleep", [Number(delay)], { wake: () => callback(...args) }),
     clearTimeout: (id) => {
       if (pending.delete(id)) request(id, "cancelSleep", "[]");
     },
@@ -238,9 +210,10 @@
     define,
     setUp,
     run,
-    settle,
     watch: (id) => void finished.get(id)?.catch(fail),
+    wake: (id) => finish(id).wake(),
     finishImport,
+    refuseImport,
     onUnhandledRejection: (_promise, reason) => fail(reason),
     unfinished: () => [...unfinished].join(", "),
   };

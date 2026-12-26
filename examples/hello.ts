@@ -1,6 +1,6 @@
-import { writeTextFile } from "zut:fs";
+import { writeFileSync } from "node:fs";
 
 const path: string = "hello.txt";
 
-await writeTextFile(path, "Hello from zut\n");
+writeFileSync(path, "Hello from Zut\n");
 console.log(`wrote ${path}`);

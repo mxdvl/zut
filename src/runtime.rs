@@ -1,7 +1,7 @@
-//! Runs a list of modules, then keeps going until there is nothing to wait for.
+//! Runs a program, then keeps going until there is nothing to wait for.
 
 use crate::{
-    files::{self, FileOperation, OPTIONS, Outcome},
+    files::{self, FileOperation, Options},
     graph::{self, Module},
     jsc::{Context, Exception, Native, Value},
     wrap::Kind,
@@ -11,47 +11,32 @@ use serde_json::{Value as Json, json};
 use std::{
     cell::RefCell,
     collections::{BTreeSet, HashMap, VecDeque},
+    env,
     io::Write as _,
-    time::Duration,
+    thread,
+    time::{Duration, Instant},
 };
-use tokio::{task::JoinSet, time::Instant};
 use url::Url;
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Permission {
-    Allowed,
-    Denied,
-}
-
-#[derive(Clone, Copy)]
-pub struct Options {
-    pub read: Permission,
-    pub write: Permission,
-}
-
 pub fn run(file: &str, options: Options) -> Result<()> {
-    OPTIONS.set(options);
+    files::set_options(options);
 
     let context = Context::new();
     let mut modules = Vec::new();
-    let outcome = tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()?
-        .block_on(execute(&context, file, &mut modules));
-
-    outcome.map_err(|error| anyhow!(locate(&format!("{error:#}"), &modules)))
+    execute(&context, file, &mut modules)
+        .map_err(|error| anyhow!(locate(&format!("{error:#}"), &modules)))
 }
 
 /// `modules` collects everything that was loaded, for `locate` to use later.
-async fn execute(context: &Context, file: &str, modules: &mut Vec<Module>) -> Result<()> {
+fn execute(context: &Context, file: &str, modules: &mut Vec<Module>) -> Result<()> {
     let prelude = Prelude::new(context)?;
 
     let entry = graph::entry(file)?;
     modules.extend(graph::load(&entry, &[])?);
     prelude.start(modules, &entry)?;
-    prelude.call("watch", &[&context.string(entry.as_str())])?;
+    prelude.call("watch", &[entry.as_str()])?;
 
-    wait(&prelude, &entry, modules).await?;
+    wait(&prelude, &entry, modules)?;
 
     match prelude.call("unfinished", &[])?.as_str() {
         "" => Ok(()),
@@ -59,55 +44,37 @@ async fn execute(context: &Context, file: &str, modules: &mut Vec<Module>) -> Re
     }
 }
 
-/// The event loop.
-async fn wait(prelude: &Prelude<'_>, entry: &Url, modules: &mut Vec<Module>) -> Result<()> {
+/// The event loop: deal with requests, sleep until the next timer, repeat.
+fn wait(prelude: &Prelude, entry: &Url, modules: &mut Vec<Module>) -> Result<()> {
     let mut timers: BTreeSet<(Instant, u64)> = BTreeSet::new();
-    let mut jobs: JoinSet<(u64, Outcome)> = JoinSet::new();
 
     loop {
         // Importing a module runs it, which can queue more requests.
         let mut requests = VecDeque::from(take_requests());
-        while let Some(request) = requests.pop_front() {
-            let id = request.id;
-            match request.operation()? {
-                Operation::Sleep(delay) => {
+        while let Some(Request { id, action }) = requests.pop_front() {
+            match action {
+                Action::Sleep(delay) => {
                     timers.insert((Instant::now() + delay, id));
                 }
-                Operation::CancelSleep => timers.retain(|(_, timer)| *timer != id),
-                Operation::Import { specifier, importer } => {
+                Action::CancelSleep => timers.retain(|(_, timer)| *timer != id),
+                Action::Import { specifier, importer } => {
+                    let id = id.to_string();
                     match import(prelude, entry, modules, &specifier, &importer) {
-                        Ok(url) => prelude.finish_import(id, &url)?,
-                        Err(error) => prelude.settle(id, Err(format!("{error:#}")))?,
-                    }
+                        Ok(url) => prelude.call("finishImport", &[&id, url.as_str()])?,
+                        Err(error) => {
+                            prelude.call("refuseImport", &[&id, &format!("{error:#}")])?
+                        }
+                    };
                 }
-                Operation::File(file) => {
-                    jobs.spawn(async move { (id, file.run().await) });
-                }
-                Operation::Fail(message) => bail!(message),
+                Action::Fail(message) => bail!(message),
             }
             requests.extend(take_requests());
         }
 
-        let next_timer = timers.first().copied();
-        if next_timer.is_none() && jobs.is_empty() {
-            return Ok(());
-        }
-
-        let (id, outcome) = tokio::select! {
-            Some(job) = jobs.join_next() => job?,
-            timer = sleep_until(next_timer), if next_timer.is_some() => {
-                timers.pop_first();
-                (timer, Ok(Json::Null))
-            }
-        };
-        prelude.settle(id, outcome)?;
+        let Some((instant, id)) = timers.pop_first() else { return Ok(()) };
+        thread::sleep(instant.saturating_duration_since(Instant::now()));
+        prelude.call("wake", &[&id.to_string()])?;
     }
-}
-
-async fn sleep_until(timer: Option<(Instant, u64)>) -> u64 {
-    let (instant, id) = timer.expect("only polled when there is a timer");
-    tokio::time::sleep_until(instant).await;
-    id
 }
 
 /// Handles `import()`: loads what's new, starts it, and says which module it was.
@@ -125,39 +92,34 @@ fn import(
     Ok(url)
 }
 
-enum Operation {
+/// Something the prelude asked for, to be done once JavaScript has finished.
+struct Request {
+    id: u64,
+    action: Action,
+}
+
+enum Action {
     Sleep(Duration),
     CancelSleep,
     Import { specifier: String, importer: String },
-    File(FileOperation),
     Fail(String),
 }
 
-/// A call to `request` in the prelude.
-struct Request {
-    id: u64,
-    name: String,
-    arguments: Json,
-}
+impl Action {
+    fn parse(name: &str, arguments: &Json) -> Self {
+        let text = |index: usize| arguments[index].as_str().unwrap_or_default().to_string();
 
-impl Request {
-    fn operation(self) -> Result<Operation> {
-        let text = |index: usize| self.arguments[index].as_str().unwrap_or_default().to_string();
-
-        Ok(match self.name.as_str() {
+        match name {
             "sleep" => {
                 // Browsers cap delays too. This one is about 49 days.
-                let delay = self.arguments[0].as_f64().unwrap_or(0.0).clamp(0.0, u32::MAX as f64);
-                Operation::Sleep(Duration::from_millis(delay as u64))
+                let delay = arguments[0].as_f64().unwrap_or(0.0).clamp(0.0, u32::MAX as f64);
+                Self::Sleep(Duration::from_millis(delay as u64))
             }
-            "cancelSleep" => Operation::CancelSleep,
-            "import" => Operation::Import { specifier: text(0), importer: text(1) },
-            "readTextFile" => Operation::File(FileOperation::ReadText(text(0))),
-            "readDirectory" => Operation::File(FileOperation::ReadDirectory(text(0))),
-            "writeTextFile" => Operation::File(FileOperation::WriteText(text(0), text(1))),
-            "fail" => Operation::Fail(text(0)),
-            unknown => bail!("the prelude asked for an unknown operation: {unknown}"),
-        })
+            "cancelSleep" => Self::CancelSleep,
+            "import" => Self::Import { specifier: text(0), importer: text(1) },
+            "fail" => Self::Fail(text(0)),
+            unknown => Self::Fail(format!("the prelude made an unknown request: {unknown}")),
+        }
     }
 }
 
@@ -175,10 +137,10 @@ struct QueueRequest;
 impl Native for QueueRequest {
     fn call(arguments: Vec<String>) -> String {
         if let [id, name, json] = arguments.as_slice() {
+            let arguments = serde_json::from_str(json).unwrap_or_default();
             let request = Request {
                 id: id.parse().unwrap_or_default(),
-                name: name.clone(),
-                arguments: serde_json::from_str(json).unwrap_or_default(),
+                action: Action::parse(name, &arguments),
             };
             REQUESTS.with_borrow_mut(|requests| requests.push(request));
         }
@@ -209,6 +171,14 @@ impl Native for Exit {
     }
 }
 
+struct WorkingDirectory;
+
+impl Native for WorkingDirectory {
+    fn call(_: Vec<String>) -> String {
+        env::current_dir().map(|path| path.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+}
+
 /// The object that `js/prelude.js` returns.
 struct Prelude<'c> {
     context: &'c Context,
@@ -217,14 +187,22 @@ struct Prelude<'c> {
 
 impl<'c> Prelude<'c> {
     fn new(context: &'c Context) -> Result<Self> {
-        let prelude = context.evaluate(include_str!("js/prelude.js"), "zut:prelude")?;
-        let text = context.evaluate(include_str!("js/text.js"), "zut:text")?;
-        let text = context.call(&text, &[])?;
+        let run = |script: &str, name: &str, arguments: &[&Value<'c>]| {
+            let function = context.evaluate(script, name)?;
+            context.call(&function, arguments)
+        };
         let write = context.function::<Write>("write");
         let exit = context.function::<Exit>("exit");
-        let read = context.function::<files::ReadTextSync>("readTextFileSync");
+        let file = context.function::<FileOperation>("file");
+        let cwd = context.function::<WorkingDirectory>("workingDirectory");
         let request = context.function::<QueueRequest>("request");
-        let object = context.call(&prelude, &[&text, &write, &exit, &read, &request])?;
+
+        let text = run(include_str!("js/text.js"), "zut:text", &[])?;
+        let node =
+            run(include_str!("js/node.js"), "zut:node", &[&text, &file, &write, &exit, &cwd])?;
+        let object =
+            run(include_str!("js/prelude.js"), "zut:prelude", &[&text, &node, &write, &request])?;
+
         context.on_unhandled_rejection(&context.property(&object, "onUnhandledRejection")?);
         Ok(Self { context, object })
     }
@@ -235,16 +213,8 @@ impl<'c> Prelude<'c> {
             self.define(module, module.url == *entry)?;
         }
         let ids: Json = modules.iter().map(|module| module.url.as_str()).collect();
-        let ids = self.context.string(&ids.to_string());
-        self.call("setUp", &[&ids])?;
-        self.call("run", &[&ids])?;
-        Ok(())
-    }
-
-    /// Resolves an `import()`, once the module has run.
-    fn finish_import(&self, id: u64, url: &Url) -> Result<(), Exception> {
-        let (id, url) = (self.context.string(&id.to_string()), self.context.string(url.as_str()));
-        self.call("finishImport", &[&id, &url])?;
+        self.call("setUp", &[&ids.to_string()])?;
+        self.call("run", &[&ids.to_string()])?;
         Ok(())
     }
 
@@ -258,30 +228,22 @@ impl<'c> Prelude<'c> {
             "stars": module.wrapped.stars,
         });
         let body = self.context.evaluate(&module.wrapped.code, module.url.as_str())?;
-        self.call("define", &[&body, &self.context.string(&details.to_string())])?;
+        let define = self.context.property(&self.object, "define")?;
+        self.context.call(&define, &[&body, &self.context.string(&details.to_string())])?;
         Ok(())
     }
 
-    fn settle(&self, id: u64, outcome: Outcome) -> Result<(), Exception> {
-        let (name, value) = match outcome {
-            Ok(value) => ("resolve", value),
-            Err(message) => ("reject", Json::from(message)),
-        };
-        let [id, name, value] = [id.to_string(), name.to_string(), value.to_string()]
-            .map(|text| self.context.string(&text));
-        self.call("settle", &[&id, &name, &value])?;
-        Ok(())
-    }
-
-    fn call(&self, name: &str, arguments: &[&Value]) -> Result<String, Exception> {
+    fn call(&self, name: &str, arguments: &[&str]) -> Result<String, Exception> {
         let function = self.context.property(&self.object, name)?;
-        let value = self.context.call(&function, arguments)?;
+        let arguments: Vec<Value> =
+            arguments.iter().map(|text| self.context.string(text)).collect();
+        let value = self.context.call(&function, &arguments.iter().collect::<Vec<_>>())?;
         Ok(self.context.text(&value))
     }
 }
 
 /// Rewrites positions in a stack trace to match the original source, and drops
-/// the lines that are about zut itself.
+/// the lines that are about Zut itself.
 fn locate(error: &str, modules: &[Module]) -> String {
     let modules: HashMap<&str, &Module> =
         modules.iter().map(|module| (module.url.as_str(), module)).collect();
