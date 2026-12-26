@@ -1,8 +1,14 @@
 [tools]
 gleam = "1.19.2"
-node = "26" # only to run the type checker
-"npm:typescript" = "7.1.2"
 rust = { version = "1.100.1", components = "clippy,rustfmt" }
+
+# TypeScript 7 is a native program. This fetches it directly, because the usual
+# npm package needs Node to start it.
+[tools."http:typescript"]
+version = "7.1.2"
+url = 'https://registry.npmjs.org/@typescript/typescript-{{ os(macos="darwin") }}-{{ arch() }}/-/typescript-{{ os(macos="darwin") }}-{{ arch() }}-{{ version }}.tgz'
+strip_components = 1
+bin_path = "lib"
 
 [tasks.zut]
 description = "Run a file: mise run zut -- run --allow-write examples/hello.js"
