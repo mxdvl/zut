@@ -54,7 +54,6 @@ mod ffi {
         ) -> Value;
 
         pub fn JSValueMakeString(context: Context, string: Str) -> Value;
-        pub fn JSValueMakeUndefined(context: Context) -> Value;
         pub fn JSValueToStringCopy(context: Context, value: Value, exception: *mut Value) -> Str;
         pub fn JSValueIsUndefined(context: Context, value: Value) -> bool;
         pub fn JSValueProtect(context: Context, value: Value);
@@ -138,7 +137,7 @@ impl Context {
         to_text(self.0, value.raw)
     }
 
-    /// Makes a function that hands its arguments, as strings, to `F`.
+    /// Makes a function that hands its arguments to `F`, with strings both ways.
     pub fn function<F: Native>(&self, name: &str) -> Value<'_> {
         extern "C" fn callback<F: Native>(
             context: ffi::Context,
@@ -155,8 +154,8 @@ impl Context {
                     .map(|argument| to_text(context, *argument))
                     .collect(),
             };
-            F::call(arguments);
-            unsafe { ffi::JSValueMakeUndefined(context) }
+            let result = Text::new(&F::call(arguments));
+            unsafe { ffi::JSValueMakeString(context, result.0) }
         }
 
         let name = Text::new(name);
@@ -209,7 +208,7 @@ impl Drop for Context {
 
 /// A Rust function that JavaScript can call.
 pub trait Native {
-    fn call(arguments: Vec<String>);
+    fn call(arguments: Vec<String>) -> String;
 }
 
 /// JavaScriptCore's own string type, which has to be released by hand.

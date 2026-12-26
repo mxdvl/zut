@@ -10,7 +10,9 @@ use oxc_sourcemap::SourceMap;
 use std::{collections::HashSet, fs, path::Path};
 use url::Url;
 
-const BUILT_INS: [&str; 1] = ["zut:fs"];
+/// The `node:` ones hold only what Gleam's test runner needs. They aren't the
+/// start of Node compatibility.
+const BUILT_INS: [&str; 3] = ["zut:fs", "node:fs", "node:fs/promises"];
 
 pub struct Module {
     pub url: Url,
@@ -20,18 +22,24 @@ pub struct Module {
     pub source_map: SourceMap<'static>,
 }
 
-/// Returns the modules in the order they should run: the entry is last.
-pub fn load(entry: &str) -> Result<Vec<Module>> {
-    let path = fs::canonicalize(entry).with_context(|| format!("can't find {entry}"))?;
-    let url = Url::from_file_path(path).expect("canonical paths are absolute");
+/// The URL of the file named on the command line.
+pub fn entry(file: &str) -> Result<Url> {
+    let path = fs::canonicalize(file).with_context(|| format!("can't find {file}"))?;
+    Ok(Url::from_file_path(path).expect("canonical paths are absolute"))
+}
 
+/// Reads `url` and what it imports, except for modules already in `loaded`.
+///
+/// Returns them in the order they should run, so `url` itself comes last.
+pub fn load(url: &Url, loaded: &[Module]) -> Result<Vec<Module>> {
+    let mut seen = loaded.iter().map(|module| module.url.clone()).collect();
     let mut modules = Vec::new();
-    visit(&url, &mut HashSet::new(), &mut modules)?;
+    visit(url, &mut seen, &mut modules)?;
     Ok(modules)
 }
 
 fn visit(url: &Url, seen: &mut HashSet<Url>, modules: &mut Vec<Module>) -> Result<()> {
-    if url.scheme() == "zut" || !seen.insert(url.clone()) {
+    if url.scheme() != "file" || !seen.insert(url.clone()) {
         return Ok(());
     }
 
@@ -47,7 +55,7 @@ fn read(url: &Url) -> Result<Module> {
     let path = url.to_file_path().expect("only file URLs are read");
     let source = fs::read_to_string(&path).context("can't read the file")?;
     let stripped = strip::strip(&source, &path)?;
-    let wrapped = wrap::wrap(&stripped.code)?;
+    let wrapped = wrap::wrap(&stripped.code);
     let dependencies = wrapped
         .specifiers
         .iter()
@@ -57,11 +65,11 @@ fn read(url: &Url) -> Result<Module> {
     Ok(Module { url: url.clone(), dependencies, wrapped, source_map: stripped.source_map })
 }
 
-fn resolve(specifier: &str, importer: &Url) -> Result<Url> {
+pub fn resolve(specifier: &str, importer: &Url) -> Result<Url> {
     if BUILT_INS.contains(&specifier) {
         return Ok(Url::parse(specifier)?);
     }
-    if specifier.starts_with("zut:") {
+    if ["zut:", "node:"].iter().any(|scheme| specifier.starts_with(scheme)) {
         bail!("there is no built-in module called {specifier}");
     }
     if !["./", "../", "/", "file:"].iter().any(|prefix| specifier.starts_with(prefix)) {

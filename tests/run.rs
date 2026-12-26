@@ -98,6 +98,44 @@ fn writing_needs_permission() {
 }
 
 #[test]
+fn import_loads_modules_while_running() {
+    let expected = [
+        "before",
+        "lazy runs once",
+        "lazy true",
+        "./nowhere.ts true",
+        "./throws-early.ts true",
+        "./missing-export.ts true",
+        "zut:nope true",
+        "after",
+    ];
+    prints("dynamic-import.ts", &expected);
+}
+
+#[test]
+fn our_names_never_clash_with_the_programs() {
+    prints("names.ts", &["0 mine too even this true"]);
+}
+
+#[test]
+fn text_bytes_and_exit_codes() {
+    let output = zut(&["run", "text.ts"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert_eq!(stdout, "8 ça 🎉\nenV0 zut\nno newline, then exit\n");
+    assert_eq!(output.status.code(), Some(3));
+}
+
+#[test]
+fn reading_needs_permission() {
+    fails(&["run", "read.ts"], &["reading cycle needs --allow-read", "read.ts:3"]);
+
+    let output = zut(&["run", "--allow-read", "read.ts"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let expected = r#"["a.ts", "b.ts", "main.ts", "slow.ts"]"#;
+    assert_eq!(stdout, format!("{expected}\nthrow new Error(\"too early\");\n"));
+}
+
+#[test]
 fn errors_point_at_the_typescript() {
     fails(
         &["run", "throws.ts"],

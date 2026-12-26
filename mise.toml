@@ -20,9 +20,14 @@ run = ["cargo fmt --check", "cargo clippy --all-targets -- --deny warnings"]
 run = "cargo fmt"
 
 [tasks.gleam]
-description = "Build the Gleam example and run it on zut"
+description = "Build the Gleam example, then run it and its tests on zut"
 dir = "examples/gleam"
-run = ["gleam build", "cargo run --quiet -- run main.ts"]
+run = [
+  "gleam format --check src test",
+  "gleam build",
+  "cargo run --quiet -- run main.ts",
+  "cargo run --quiet -- run --allow-read test.ts",
+]
 
 [tasks.check]
 description = "Lint and test"

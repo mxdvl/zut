@@ -8,15 +8,15 @@
 //! becomes
 //!
 //! ```js
-//! (function* ($export, $meta, $0) { "use strict"; $export({ "even": () => even }); yield;
-//! function even(n) { return n === 0 ? true : (0, $0.odd)(n - 1); }
+//! (function* ($zut_export, $zut_meta, $zut_import, $zut_0) { "use strict"; $zut_export({ "even": () => even }); yield;
+//! function even(n) { return n === 0 ? true : (0, $zut_0.odd)(n - 1); }
 //! })
 //! ```
 //!
 //! Running up to `yield` sets the module up; running past it executes the body.
-//! Imports are read through `$0` every time, which is what keeps them live.
+//! Imports are read through `$zut_0` every time, which is what keeps them live.
+//! If the module already contains `$zut_`, the prefix grows until it doesn't.
 
-use anyhow::{Result, bail};
 use oxc::{
     allocator::Allocator,
     ast::{AstKind, ast::*},
@@ -31,7 +31,7 @@ use std::{collections::HashMap, iter};
 pub struct Wrapped {
     pub code: String,
     pub kind: Kind,
-    /// What the module imports from, without duplicates. `$0` is the first.
+    /// What the module imports from, without duplicates. `$zut_0` is the first.
     pub specifiers: Vec<String>,
     /// Names that must exist, with the index of the specifier they come from.
     pub required: Vec<(usize, String)>,
@@ -46,32 +46,29 @@ pub enum Kind {
     Async,
 }
 
-pub fn wrap(code: &str) -> Result<Wrapped> {
+pub fn wrap(code: &str) -> Wrapped {
     let allocator = Allocator::default();
     let program = Parser::new(&allocator, code, SourceType::mjs()).parse().program;
     let scoping = SemanticBuilder::new().build(&program).semantic.into_scoping();
 
-    let links = Links::read(&program, &scoping);
+    let prefix = unused_prefix(code);
+    let links = Links::read(&program, &scoping, &prefix);
     let mut rewriter = Rewriter {
         scoping: &scoping,
         imports: &links.imports,
+        prefix: &prefix,
         function_depth: 0,
         kind: Kind::Sync,
-        has_dynamic_import: false,
         edits: Vec::new(),
     };
     rewriter.visit_program(&program);
-
-    if rewriter.has_dynamic_import {
-        bail!("import() isn't supported yet");
-    }
 
     let keyword = match rewriter.kind {
         Kind::Sync => "function*",
         Kind::Async => "async function*",
     };
     let parameters: String =
-        (0..links.specifiers.len()).map(|index| format!(", ${index}")).collect();
+        (0..links.specifiers.len()).map(|index| format!(", {prefix}{index}")).collect();
     let exports = links
         .exports
         .iter()
@@ -81,15 +78,22 @@ pub fn wrap(code: &str) -> Result<Wrapped> {
     let body = apply(code, links.edits.into_iter().chain(rewriter.edits).collect());
 
     // Everything we add sits on the first line, so line numbers stay correct.
-    Ok(Wrapped {
+    Wrapped {
         code: format!(
-            "({keyword} ($export, $meta{parameters}) {{ \"use strict\"; $export({{ {exports} }}); yield; {body}\n}})"
+            "({keyword} ({prefix}export, {prefix}meta, {prefix}import{parameters}) {{ \"use strict\"; {prefix}export({{ {exports} }}); yield; {body}\n}})"
         ),
         kind: rewriter.kind,
         specifiers: links.specifiers,
         required: links.required,
         stars: links.stars,
-    })
+    }
+}
+
+/// A prefix for our own names that can't clash with the module's.
+fn unused_prefix(code: &str) -> String {
+    iter::successors(Some("$zut_".to_string()), |prefix| Some(format!("{prefix}_")))
+        .find(|prefix| !code.contains(prefix))
+        .expect("some length is unused")
 }
 
 /// Replaces the text at `span`.
@@ -113,7 +117,8 @@ fn apply(code: &str, mut edits: Vec<Edit>) -> String {
 
 /// Everything the module's `import` and `export` statements say.
 #[derive(Default)]
-struct Links {
+struct Links<'p> {
+    prefix: &'p str,
     specifiers: Vec<String>,
     required: Vec<(usize, String)>,
     stars: Vec<usize>,
@@ -124,9 +129,9 @@ struct Links {
     edits: Vec<Edit>,
 }
 
-impl Links {
-    fn read(program: &Program, scoping: &Scoping) -> Self {
-        let mut links = Self::default();
+impl<'p> Links<'p> {
+    fn read(program: &Program, scoping: &Scoping, prefix: &'p str) -> Self {
+        let mut links = Self { prefix, ..Self::default() };
 
         // Imports are hoisted, and an export may mention one declared below it.
         for statement in &program.body {
@@ -159,7 +164,9 @@ impl Links {
                 ImportDeclarationSpecifier::ImportDefaultSpecifier(_) => {
                     self.require(index, "default")
                 }
-                ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => format!("${index}"),
+                ImportDeclarationSpecifier::ImportNamespaceSpecifier(_) => {
+                    format!("{}{index}", self.prefix)
+                }
             };
             self.imports.insert(specifier.local().symbol_id(), expression);
         }
@@ -200,7 +207,8 @@ impl Links {
 
     fn export_default(&mut self, export: &ExportDefaultDeclaration) {
         let start = export.declaration.span().start;
-        let prefix = Span::new(export.span.start, start);
+        let keywords = Span::new(export.span.start, start);
+        let default = format!("{}default", self.prefix);
 
         // Where to add a name, for `export default function () {}`.
         let (name, unnamed_at) = match &export.declaration {
@@ -215,17 +223,17 @@ impl Links {
 
         let local = match (name, unnamed_at) {
             (Some(name), _) => {
-                self.remove(prefix);
+                self.remove(keywords);
                 name.name.to_string()
             }
             (None, Some(position)) => {
-                self.remove(prefix);
-                self.replace(Span::new(position, position), " $default");
-                "$default".to_string()
+                self.remove(keywords);
+                self.replace(Span::new(position, position), &format!(" {default}"));
+                default
             }
             (None, None) => {
-                self.replace(prefix, "const $default = ");
-                "$default".to_string()
+                self.replace(keywords, &format!("const {default} = "));
+                default
             }
         };
         self.exports.push(("default".to_string(), local));
@@ -236,7 +244,9 @@ impl Links {
         self.remove(export.span);
 
         match &export.exported {
-            Some(name) => self.exports.push((name.name().to_string(), format!("${index}"))),
+            Some(name) => {
+                self.exports.push((name.name().to_string(), format!("{}{index}", self.prefix)))
+            }
             None => self.stars.push(index),
         }
     }
@@ -252,9 +262,10 @@ impl Links {
 
     fn require(&mut self, index: usize, name: &str) -> String {
         self.required.push((index, name.to_string()));
+        let module = format!("{}{index}", self.prefix);
         match is_identifier_name(name) {
-            true => format!("${index}.{name}"),
-            false => format!("${index}[{}]", quote(name)),
+            true => format!("{module}.{name}"),
+            false => format!("{module}[{}]", quote(name)),
         }
     }
 
@@ -283,9 +294,9 @@ fn declared_names(declaration: &Declaration) -> Vec<String> {
 struct Rewriter<'s> {
     scoping: &'s Scoping,
     imports: &'s HashMap<SymbolId, String>,
+    prefix: &'s str,
     function_depth: usize,
     kind: Kind,
-    has_dynamic_import: bool,
     edits: Vec<Edit>,
 }
 
@@ -299,7 +310,7 @@ impl Rewriter<'_> {
         self.edits.push(Edit { span, text });
     }
 
-    /// `odd(1)` becomes `(0, $0.odd)(1)`, so that `odd` isn't given `$0` as `this`.
+    /// `odd(1)` becomes `(0, $zut_0.odd)(1)`, so that `odd` isn't given `$zut_0` as `this`.
     fn rewrite_callee(&mut self, callee: &Expression) -> bool {
         let Expression::Identifier(identifier) = callee else { return false };
         let Some(expression) = self.imported(identifier) else { return false };
@@ -334,7 +345,7 @@ impl<'a> Visit<'a> for Rewriter<'_> {
     }
 
     fn visit_object_property(&mut self, property: &ObjectProperty<'a>) {
-        // `{ odd }` becomes `{ odd: $0.odd }`.
+        // `{ odd }` becomes `{ odd: $zut_0.odd }`.
         if property.shorthand
             && let Expression::Identifier(identifier) = &property.value
             && let Some(expression) = self.imported(identifier)
@@ -381,11 +392,14 @@ impl<'a> Visit<'a> for Rewriter<'_> {
     }
 
     fn visit_import_meta(&mut self, meta: &ImportMeta) {
-        self.replace(meta.span, "$meta".to_string());
+        self.replace(meta.span, format!("{}meta", self.prefix));
     }
 
-    fn visit_import_expression(&mut self, _: &ImportExpression<'a>) {
-        self.has_dynamic_import = true;
+    /// `import(path)` becomes `$zut_import(path)`.
+    fn visit_import_expression(&mut self, import: &ImportExpression<'a>) {
+        let start = import.span.start;
+        self.replace(Span::new(start, start), self.prefix.to_string());
+        walk::walk_import_expression(self, import);
     }
 }
 
