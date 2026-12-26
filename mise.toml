@@ -44,3 +44,7 @@ run = [
 [tasks.check]
 description = "Lint, check types and test"
 depends = ["lint", "types", "test"]
+
+[tasks.ci]
+description = "Everything CI runs"
+depends = ["check", "gleam"]
