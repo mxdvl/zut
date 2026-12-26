@@ -4,9 +4,8 @@
 //! cycle that can't hold for everyone, so whichever module is reached first
 //! simply comes later. See `run` in `js/prelude.js` for why that is enough.
 
-use crate::{strip, wrap};
+use crate::wrap;
 use anyhow::{Context, Result, bail};
-use oxc_sourcemap::SourceMap;
 use std::{collections::HashSet, fs, path::Path};
 use url::Url;
 
@@ -18,7 +17,6 @@ pub struct Module {
     /// The URLs of the modules this one imports, in source order.
     pub dependencies: Vec<Url>,
     pub wrapped: wrap::Wrapped,
-    pub source_map: SourceMap<'static>,
 }
 
 /// The URL of the file named on the command line.
@@ -52,16 +50,19 @@ fn visit(url: &Url, seen: &mut HashSet<Url>, modules: &mut Vec<Module>) -> Resul
 
 fn read(url: &Url) -> Result<Module> {
     let path = url.to_file_path().expect("only file URLs are read");
+    if !["js", "mjs"].iter().any(|known| path.extension().is_some_and(|it| it == *known)) {
+        bail!("Zut only runs .js and .mjs files");
+    }
+
     let source = fs::read_to_string(&path).context("can't read the file")?;
-    let stripped = strip::strip(&source, &path)?;
-    let wrapped = wrap::wrap(&stripped.code);
+    let wrapped = wrap::wrap(&source)?;
     let dependencies = wrapped
         .specifiers
         .iter()
         .map(|specifier| resolve(specifier, url))
         .collect::<Result<_>>()?;
 
-    Ok(Module { url: url.clone(), dependencies, wrapped, source_map: stripped.source_map })
+    Ok(Module { url: url.clone(), dependencies, wrapped })
 }
 
 pub fn resolve(specifier: &str, importer: &Url) -> Result<Url> {

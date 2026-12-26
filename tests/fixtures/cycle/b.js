@@ -1,6 +1,6 @@
-import { name } from "./a.ts";
+import { name } from "./a.js";
 
-// `a.ts` hasn't run yet, but its functions already exist. The await is here to
+// `a.js` hasn't run yet, but its functions already exist. The await is here to
 // check that a cycle with top-level await doesn't deadlock.
 await new Promise((resolve) => setTimeout(resolve, 5));
 export const greeting = `hello ${name()}`;

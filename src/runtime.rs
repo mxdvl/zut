@@ -10,7 +10,7 @@ use anyhow::{Result, anyhow, bail};
 use serde_json::{Value as Json, json};
 use std::{
     cell::RefCell,
-    collections::{BTreeSet, HashMap, VecDeque},
+    collections::{BTreeSet, VecDeque},
     env,
     io::Write as _,
     thread,
@@ -22,21 +22,18 @@ pub fn run(file: &str, options: Options) -> Result<()> {
     files::set_options(options);
 
     let context = Context::new();
-    let mut modules = Vec::new();
-    execute(&context, file, &mut modules)
-        .map_err(|error| anyhow!(locate(&format!("{error:#}"), &modules)))
+    execute(&context, file).map_err(|error| anyhow!(tidy(&format!("{error:#}"))))
 }
 
-/// `modules` collects everything that was loaded, for `locate` to use later.
-fn execute(context: &Context, file: &str, modules: &mut Vec<Module>) -> Result<()> {
+fn execute(context: &Context, file: &str) -> Result<()> {
     let prelude = Prelude::new(context)?;
 
     let entry = graph::entry(file)?;
-    modules.extend(graph::load(&entry, &[])?);
-    prelude.start(modules, &entry)?;
+    let mut modules = graph::load(&entry, &[])?;
+    prelude.start(&modules, &entry)?;
     prelude.call("watch", &[entry.as_str()])?;
 
-    wait(&prelude, &entry, modules)?;
+    wait(&prelude, &entry, &mut modules)?;
 
     match prelude.call("unfinished", &[])?.as_str() {
         "" => Ok(()),
@@ -242,36 +239,26 @@ impl<'c> Prelude<'c> {
     }
 }
 
-/// Rewrites positions in a stack trace to match the original source, and drops
-/// the lines that are about Zut itself.
-fn locate(error: &str, modules: &[Module]) -> String {
-    let modules: HashMap<&str, &Module> =
-        modules.iter().map(|module| (module.url.as_str(), module)).collect();
-
+/// Tidies a stack trace, and drops the lines that are about Zut itself.
+fn tidy(error: &str) -> String {
     error
         .lines()
-        .filter(|line| {
-            !line.contains("@zut:") && !line.starts_with("zut:") && !line.ends_with("[native code]")
-        })
-        .map(|line| locate_line(line, &modules).unwrap_or_else(|| line.to_string()))
-        .filter(|line| !line.is_empty())
+        .filter(|line| !line.contains("@zut:") && !line.starts_with("zut:"))
+        .filter(|line| !line.is_empty() && !line.ends_with("[native code]"))
+        .map(|line| tidy_frame(line).unwrap_or_else(|| line.to_string()))
         .collect::<Vec<_>>()
         .join("\n")
 }
 
-/// `even@file:///even.ts:3:9` becomes `    at even (file:///even.ts:5:3)`.
-fn locate_line(line: &str, modules: &HashMap<&str, &Module>) -> Option<String> {
-    let start = line.find("file:///")?;
-    let mut parts = line[start..].rsplitn(3, ':');
-    let column: u32 = parts.next()?.parse().ok()?;
-    let row: u32 = parts.next()?.parse().ok()?;
-    let url = parts.next()?;
+/// `even@file:///even.js:3:9` becomes `    at even (file:///even.js:3)`.
+///
+/// The column goes because it counts what `wrap` added. Lines are always right.
+fn tidy_frame(frame: &str) -> Option<String> {
+    let start = frame.find("file:///")?;
+    let (position, column) = frame[start..].rsplit_once(':')?;
+    let _: u32 = column.parse().ok()?;
 
-    let map = &modules.get(url)?.source_map;
-    let token = map.lookup_token_approx(&map.generate_lookup_table(), row - 1, column - 1)?;
-    let position = format!("{url}:{}:{}", token.get_src_line() + 1, token.get_src_col() + 1);
-
-    Some(match line[..start].trim_end_matches('@') {
+    Some(match frame[..start].trim_end_matches('@') {
         "" => format!("    at {position}"),
         function => format!("    at {function} ({position})"),
     })

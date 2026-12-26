@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import { normalize, resolve } from "node:path";
 
 // Runs in an empty directory.
-const code = (action: () => unknown) => {
+const code = (action) => {
   try {
     return action();
   } catch (error) {

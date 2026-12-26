@@ -32,18 +32,18 @@ fn fails(args: &[&str], expected: &[&str]) {
 
 #[test]
 fn tail_calls_dont_grow_the_stack() {
-    prints("tail-calls.ts", &["true"]);
+    prints("tail-calls.js", &["true"]);
 }
 
 #[test]
 fn cycles_run_even_with_top_level_await() {
-    prints("cycle/main.ts", &["b runs first", "a runs second", "hello zut!"]);
+    prints("cycle/main.js", &["b runs first", "a runs second", "hello zut!"]);
 }
 
 #[test]
 fn slow_modules_load_side_by_side() {
     let expected = ["first starts", "second starts", "second ends", "first ends", "1 2"];
-    prints("top-level-await.ts", &expected);
+    prints("top-level-await.js", &expected);
 }
 
 #[test]
@@ -52,19 +52,24 @@ fn every_kind_of_export() {
         "live 1 1",
         "shorthand { count: 1 }",
         "default anonymous class 42",
-        "enum 1 { sides: 3 }",
         "this undefined",
         "tag a|b1",
-        r#"names ["Colour", "count", "default", "increment", "one", "self", "tag", "total", "two"]"#,
+        r#"names ["count", "default", "increment", "one", "self", "tag", "total", "two"]"#,
         "shadowed",
         "meta true true",
     ];
-    prints("exports/main.ts", &expected);
+    prints("exports/main.js", &expected);
+}
+
+#[test]
+fn code_without_semicolons() {
+    let expected = r#"4 3 ["still separate", 1, 3]"#;
+    prints("no-semicolons.js", &[expected]);
 }
 
 #[test]
 fn timers_fire_in_order() {
-    prints("timers.ts", &["now", "microtask", "a", "b", "later"]);
+    prints("timers.js", &["now", "microtask", "a", "b", "later"]);
 }
 
 #[test]
@@ -73,14 +78,14 @@ fn console_shows_values() {
         r#"text 1 2n null undefined [1, "two"] Point { x: 1, y: 2 } Map { "k" => Set { 1 } }"#,
         r#"{ name: "loop", self: [circular] } {} [function (anonymous)] Symbol(s) Error: shown {}"#,
     ];
-    prints("show.ts", &expected);
+    prints("show.js", &expected);
 }
 
 #[test]
 fn files_work_like_nodes() {
     let directory = env::temp_dir().join(format!("zut-{}", std::process::id()));
     fs::create_dir_all(&directory).unwrap();
-    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/files.ts");
+    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/files.js");
     let run = |flags: &[&str]| {
         Command::new(env!("CARGO_BIN_EXE_zut"))
             .current_dir(&directory)
@@ -92,7 +97,7 @@ fn files_work_like_nodes() {
     for flags in [&[][..], &["--allow-read"]] {
         let stderr = String::from_utf8(run(flags).stderr).unwrap();
         assert!(stderr.contains("EACCES: this needs --allow-write"), "{stderr}");
-        assert!(stderr.contains("files.ts:13"), "{stderr}");
+        assert!(stderr.contains("files.js:13"), "{stderr}");
     }
 
     let output = run(&["--allow-read", "--allow-write"]);
@@ -119,23 +124,23 @@ fn import_loads_modules_while_running() {
         "before",
         "lazy runs once",
         "lazy true",
-        "./nowhere.ts true",
-        "./throws-early.ts true",
-        "./missing-export.ts true",
+        "./nowhere.js true",
+        "./throws-early.js true",
+        "./missing-export.js true",
         "node:nope true",
         "after",
     ];
-    prints("dynamic-import.ts", &expected);
+    prints("dynamic-import.js", &expected);
 }
 
 #[test]
 fn our_names_never_clash_with_the_programs() {
-    prints("names.ts", &["0 mine too even this true"]);
+    prints("names.js", &["0 mine too even this true"]);
 }
 
 #[test]
 fn text_bytes_and_exit_codes() {
-    let output = zut(&["run", "text.ts"]);
+    let output = zut(&["run", "text.js"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(stdout, "8 ça 🎉\nenV0 zut\nno newline, then exit\n");
     assert_eq!(output.status.code(), Some(3));
@@ -143,27 +148,26 @@ fn text_bytes_and_exit_codes() {
 
 #[test]
 fn reading_needs_permission() {
-    fails(&["run", "read.ts"], &["EACCES: this needs --allow-read", "read.ts:3"]);
+    fails(&["run", "read.js"], &["EACCES: this needs --allow-read", "read.js:3"]);
 
-    let output = zut(&["run", "--allow-read", "read.ts"]);
+    let output = zut(&["run", "--allow-read", "read.js"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let expected = r#"["a.ts", "b.ts", "main.ts", "slow.ts"]"#;
+    let expected = r#"["a.js", "b.js", "main.js", "slow.js"]"#;
     assert_eq!(stdout, format!("{expected}\nthrow new Error(\"too early\");\n30 30\n"));
 }
 
 #[test]
-fn errors_point_at_the_typescript() {
-    fails(
-        &["run", "throws.ts"],
-        &["TypeError: oh no", "inner (file://", "throws.ts:6:", "throws.ts:10:"],
-    );
-    fails(&["run", "syntax-error.ts"], &["syntax-error.ts", "2:11"]);
+fn errors_point_at_the_right_line() {
+    let expected = ["TypeError: oh no", "at inner (file://", "throws.js:7)", "throws.js:11"];
+    fails(&["run", "throws.js"], &expected);
+    fails(&["run", "syntax-error.js"], &["syntax-error.js", "2:11"]);
 }
 
 #[test]
 fn problems_are_reported() {
-    fails(&["run", "missing-export.ts"], &["answer.ts has no export called \"nope\""]);
-    fails(&["run", "stuck.ts"], &["still waiting in file://", "stuck.ts"]);
-    fails(&["run", "unhandled.ts"], &["Error: forgotten"]);
-    fails(&["run", "nowhere.ts"], &["can't find nowhere.ts"]);
+    fails(&["run", "missing-export.js"], &["answer.js has no export called \"nope\""]);
+    fails(&["run", "stuck.js"], &["still waiting in file://", "stuck.js"]);
+    fails(&["run", "unhandled.js"], &["Error: forgotten"]);
+    fails(&["run", "../run.rs"], &["only runs .js and .mjs"]);
+    fails(&["run", "nowhere.js"], &["can't find nowhere.js"]);
 }

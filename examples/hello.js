@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 
-const path: string = "hello.txt";
+const path = "hello.txt";
 
 writeFileSync(path, "Hello from Zut\n");
 console.log(`wrote ${path}`);

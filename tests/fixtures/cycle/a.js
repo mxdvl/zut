@@ -1,4 +1,4 @@
-import { greeting } from "./b.ts";
+import { greeting } from "./b.js";
 
 export function name() {
   return "zut";
