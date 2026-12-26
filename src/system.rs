@@ -1,43 +1,23 @@
-//! The file operations behind `node:fs`. Each one blocks until it is done.
+//! Everything a program can ask of the system. Each request blocks until it is done.
 //!
-//! Permissions are checked here, in Rust, so JavaScript can't skip them.
+//! They all come through `SystemRequest`, which is the one place that checks
+//! permissions. Only printing and loading modules happen elsewhere.
 
-use crate::jsc::Native;
+use crate::{jsc::Native, permissions::Permission};
 use nix::errno::Errno;
 use serde_json::{Value as Json, json};
 use std::{
-    cell::Cell,
+    env,
     fs::{self, File, FileTimes, Metadata, OpenOptions, Permissions},
     io::{self, Write},
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     time::{Duration, SystemTime},
 };
 
-#[derive(Clone, Copy, PartialEq)]
-pub enum Permission {
-    Allowed,
-    Denied,
-}
+/// Called from JavaScript as `system(operation, arguments)`, with JSON both ways.
+pub struct SystemRequest;
 
-#[derive(Clone, Copy)]
-pub struct Options {
-    pub read: Permission,
-    pub write: Permission,
-}
-
-thread_local! {
-    static OPTIONS: Cell<Options> =
-        const { Cell::new(Options { read: Permission::Denied, write: Permission::Denied }) };
-}
-
-pub fn set_options(options: Options) {
-    OPTIONS.set(options);
-}
-
-/// Called from JavaScript as `file(operation, arguments)`, with JSON both ways.
-pub struct FileOperation;
-
-impl Native for FileOperation {
+impl Native for SystemRequest {
     fn call(arguments: Vec<String>) -> String {
         let [operation, json] = arguments.as_slice() else { return String::new() };
         let arguments: Json = serde_json::from_str(json).unwrap_or_default();
@@ -50,7 +30,7 @@ impl Native for FileOperation {
             Ok(value) => json!({ "value": value }),
             Err(Failure { code, reason }) => json!({
                 "code": code,
-                "message": format!("{code}: {reason}, {operation} {}", arguments[0]),
+                "message": format!("{code}: {reason}, {operation} {}", arguments[0]).trim_end_matches(" null"),
             }),
         }
         .to_string()
@@ -63,18 +43,17 @@ struct Failure {
 }
 
 fn check_permission(operation: &str) -> Result<(), Failure> {
-    let Options { read, write } = OPTIONS.get();
-    let needed: &[(Permission, &str)] = match operation {
-        "read" | "readDirectory" | "stat" | "lstat" => &[(read, "--allow-read")],
-        "copy" | "link" => &[(read, "--allow-read"), (write, "--allow-write")],
-        _ => &[(write, "--allow-write")],
+    let needed = match operation {
+        "environment" => Permission::Environment,
+        _ => Permission::Files,
     };
 
-    match needed.iter().find(|(permission, _)| *permission == Permission::Denied) {
-        None => Ok(()),
-        Some((_, flag)) => {
-            Err(Failure { code: "EACCES".to_string(), reason: format!("this needs {flag}") })
-        }
+    match needed.is_allowed() {
+        true => Ok(()),
+        false => Err(Failure {
+            code: "EACCES".to_string(),
+            reason: format!("this needs {}", needed.flag()),
+        }),
     }
 }
 
@@ -83,6 +62,8 @@ fn run(operation: &str, arguments: &Json) -> io::Result<Json> {
     let path = text(0);
 
     match operation {
+        "environment" => return Ok(environment()),
+        "workingDirectory" => return Ok(Json::from(env::current_dir()?.to_string_lossy())),
         "read" => return Ok(Json::from(to_binary_string(&fs::read(path)?))),
         "readDirectory" => return names_in(path),
         "stat" => return Ok(describe(&fs::metadata(path)?)),
@@ -117,6 +98,13 @@ fn run(operation: &str, arguments: &Json) -> io::Result<Json> {
         unknown => return Err(io::Error::other(format!("unknown operation {unknown}"))),
     }
     Ok(Json::Null)
+}
+
+fn environment() -> Json {
+    env::vars_os()
+        .map(|(name, value)| (name.to_string_lossy().into(), value.to_string_lossy().into()))
+        .collect::<serde_json::Map<String, Json>>()
+        .into()
 }
 
 /// Sorted, because the system's own order is arbitrary.

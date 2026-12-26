@@ -11,7 +11,7 @@ strip_components = 1
 bin_path = "lib"
 
 [tasks.zut]
-description = "Run a file: mise run zut -- run --allow-write examples/hello.js"
+description = "Run a file: mise run zut -- run --avec-fs examples/hello.js"
 run = "cargo run --quiet --"
 
 [tasks.build]
@@ -38,7 +38,7 @@ run = [
   "gleam format --check src test",
   "gleam build",
   "cargo run --quiet -- run main.js",
-  "cargo run --quiet -- run --allow-read --allow-write test.js",
+  "cargo run --quiet -- run --avec-fs --avec-env test.js hello --loud",
 ]
 
 [tasks.check]

@@ -14,7 +14,7 @@ flowchart TD
   subgraph rust["Zut, in Rust"]
     graph_rs["graph.rs<br/>finds every module"] --> wrap["wrap.rs<br/>rewrites each one"]
     wrap --> runtime["runtime.rs<br/>starts them, then waits"]
-    files["files.rs<br/>permissions and files"]
+    files["system.rs<br/>files and environment"]
   end
 
   subgraph engine["JavaScriptCore"]
@@ -34,7 +34,8 @@ flowchart TD
 | `src/graph.rs` | finds every module, and the order to run them in |
 | `src/wrap.rs` | turns a module into a generator function |
 | `src/runtime.rs` | starts modules, then loops over timers and imports |
-| `src/files.rs` | file operations, and the permission to do them |
+| `src/system.rs` | everything a program can ask of the system: files, the environment |
+| `src/permissions.rs` | the `--avec-` flags |
 | `src/jsc.rs` | JavaScriptCore bindings, and all the `unsafe` |
 | `src/js/prelude.js` | the JavaScript half: modules, `console`, timers |
 | `src/js/node.js` | the parts of Node that Gleam packages use |
@@ -158,11 +159,11 @@ sequenceDiagram
   participant G as Your Gleam code
   participant S as simplifile
   participant N as node.js
-  participant F as files.rs
+  participant F as system.rs
   G->>S: simplifile.read("poem.txt")
   S->>N: fs.readFileSync("poem.txt")
-  N->>F: file("read", ["poem.txt"])
-  alt --allow-read was given
+  N->>F: system("read", ["poem.txt"])
+  alt --avec-fs was given
     F-->>N: the contents
     N-->>S: bytes
     S-->>G: Ok("…")
@@ -188,7 +189,7 @@ sequenceDiagram
   P->>J: callback()
 ```
 
-Permissions are checked in Rust, so JavaScript can't get around them.
+Every request to the system goes through `SystemRequest` in `src/system.rs`, which checks permissions first. Apart from printing and loading modules, JavaScript has no other way out, so there's only one place to get right.
 
 ## Types
 
@@ -196,7 +197,7 @@ Zut's own JavaScript has JSDoc types, checked by TypeScript at its strictest. No
 
 The types matter most where Rust and JavaScript meet, because no compiler sees both sides. Two lists in `src/js` describe that boundary:
 
-- **`FileResults`** in `node.js`: each file operation, and what it gives back. Its other half is `run` in `src/files.rs`.
+- **`SystemResults`** in `node.js`: each operation, and what it gives back. Its other half is `run` in `src/system.rs`.
 - **`Requests`** in `prelude.js`: each request, and its arguments. Its other half is `Action::parse` in `src/runtime.rs`.
 
 If you change one half, change the other. The checker trusts that the two agree.
@@ -205,9 +206,10 @@ If you change one half, change the other. The checker trusts that the two agree.
 
 | To… | Look at |
 | --- | --- |
-| add a Node function that a package needs | `src/js/node.js`. If it touches the disk, `src/files.rs` and `FileResults` too |
+| add a Node function that a package needs | `src/js/node.js`. If it touches the disk, `src/system.rs` and `SystemResults` too |
 | add a new `node:` module | `src/js/node.js`, and `BUILT_INS` in `src/graph.rs` |
 | add a global | `globals` in `src/js/prelude.js` |
+| add a permission | `src/permissions.rs`, and `check_permission` in `src/system.rs` |
 | support a new kind of request | `Action` in `src/runtime.rs`, and `Requests` in `src/js/prelude.js` |
 | change how imports are rewritten | `src/wrap.rs`, then run every test |
 

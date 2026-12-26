@@ -4,9 +4,11 @@
 // An option that isn't supported throws, rather than being quietly ignored.
 
 /**
- * Every operation in `files.rs`, and what it gives back.
+ * Every operation in `system.rs`, and what it gives back.
  *
- * @typedef {object} FileResults
+ * @typedef {object} SystemResults
+ * @property {Record<string, string>} environment
+ * @property {string} workingDirectory
  * @property {string} read
  * @property {string[]} readDirectory
  * @property {StatsFields} stat
@@ -33,12 +35,12 @@
 
 (/**
  * @param {Text} text
- * @param {(operation: keyof FileResults, json: string) => string} file
+ * @param {(operation: keyof SystemResults, json: string) => string} system
  * @param {Write} write
  * @param {(code: number) => never} exit
- * @param {() => string} workingDirectory
+ * @param {string} argv - as JSON
  */
-function (text, file, write, exit, workingDirectory) {
+function (text, system, write, exit, argv) {
   "use strict";
 
   const { TextEncoder, TextDecoder } = text;
@@ -50,20 +52,31 @@ function (text, file, write, exit, workingDirectory) {
     throw Object.assign(error, { code: "ERR_INVALID_ARG_TYPE" });
   };
 
+  /**
+   * Asks Rust, which checks permissions first.
+   *
+   * @template {keyof SystemResults} Operation
+   * @param {Operation} operation
+   * @param {(string | number)[]} args
+   * @returns {SystemResults[Operation]}
+   */
+  const ask = (operation, ...args) => {
+    const { value, code, message } = JSON.parse(system(operation, JSON.stringify(args)));
+    if (code !== undefined) throw Object.assign(new Error(message), { code });
+    return value;
+  };
+
   // node:fs
 
   /**
-   * @template {keyof FileResults} Operation
+   * @template {keyof SystemResults} Operation
    * @param {Operation} operation
    * @param {string} path
    * @param {(string | number)[]} rest
-   * @returns {FileResults[Operation]}
    */
   const run = (operation, path, ...rest) => {
     checkPath(path);
-    const { value, code, message } = JSON.parse(file(operation, JSON.stringify([path, ...rest])));
-    if (code !== undefined) throw Object.assign(new Error(message), { code });
-    return value;
+    return ask(operation, path, ...rest);
   };
 
   /**
@@ -203,16 +216,29 @@ function (text, file, write, exit, workingDirectory) {
   /** @param {string[]} paths */
   const resolve = (...paths) => {
     for (const path of paths) checkPath(path);
-    const full = [workingDirectory(), ...paths].reduce((base, path) =>
-      path.startsWith("/") ? path : `${base}/${path}`,
+    const isAbsolute = paths.some((path) => path.startsWith("/"));
+    const start = isAbsolute ? "/" : ask("workingDirectory");
+    const full = paths.reduce(
+      (base, path) => (path.startsWith("/") ? path : `${base}/${path}`),
+      start,
     );
     return normalize(full).replace(/(.)\/$/, "$1");
   };
 
   // node:process, which is also a global
 
+  /** @type {Record<string, string> | undefined} */
+  let environment;
+
   const process = {
-    cwd: () => workingDirectory(),
+    /** @type {string[]} */
+    argv: JSON.parse(argv),
+    // Changes stay inside the program.
+    get env() {
+      environment ??= ask("environment");
+      return environment;
+    },
+    cwd: () => ask("workingDirectory"),
     exit: (code = 0) => void exit(code),
     stdout: { write: (/** @type {string} */ text) => void write("stdout", text) },
     stderr: { write: (/** @type {string} */ text) => void write("stderr", text) },
@@ -220,11 +246,13 @@ function (text, file, write, exit, workingDirectory) {
 
   /**
    * `import fs from "node:fs"` and `import { statSync } from "node:fs"` both work.
+   * Getters are kept, so that `env` is only read when a program wants it.
    *
    * @template {object} Names
    * @param {Names} names
    */
-  const withDefault = (names) => ({ ...names, default: names });
+  const withDefault = (names) =>
+    Object.defineProperties({ default: names }, Object.getOwnPropertyDescriptors(names));
 
   /** @type {Record<string, Exports>} */
   const modules = {
