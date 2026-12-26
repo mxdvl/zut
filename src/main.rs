@@ -8,11 +8,11 @@ mod strip;
 mod wrap;
 
 use anyhow::{Result, bail};
-use runtime::{Options, Permission};
+use files::{Options, Permission};
 use std::{env, process::ExitCode};
 
 const USAGE: &str = "\
-zut, last alphabetically
+Zut, last alphabetically
 
 Usage: zut run [--allow-read] [--allow-write] <file>";
 

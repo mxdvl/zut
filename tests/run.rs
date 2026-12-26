@@ -10,7 +10,7 @@ fn zut(args: &[&str]) -> Output {
         .current_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures"))
         .args(args)
         .output()
-        .expect("zut should start")
+        .expect("Zut should start")
 }
 
 fn prints(file: &str, expected: &[&str]) {
@@ -77,24 +77,40 @@ fn console_shows_values() {
 }
 
 #[test]
-fn writing_needs_permission() {
+fn files_work_like_nodes() {
     let directory = env::temp_dir().join(format!("zut-{}", std::process::id()));
     fs::create_dir_all(&directory).unwrap();
-    let (program, target) = (directory.join("write.ts"), directory.join("out.txt"));
-    let source = format!(
-        "import {{ writeTextFile }} from \"zut:fs\";\nawait writeTextFile({target:?}, \"zut, ça marche 🎉\");"
-    );
-    fs::write(&program, source).unwrap();
-    let program = program.to_str().unwrap();
+    let program = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/files.ts");
+    let run = |flags: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_zut"))
+            .current_dir(&directory)
+            .args([&["run"], flags, &[program]].concat())
+            .output()
+            .unwrap()
+    };
 
-    fails(&["run", program], &["needs --allow-write", "write.ts:2"]);
-    assert!(!target.exists());
+    for flags in [&[][..], &["--allow-read"]] {
+        let stderr = String::from_utf8(run(flags).stderr).unwrap();
+        assert!(stderr.contains("EACCES: this needs --allow-write"), "{stderr}");
+        assert!(stderr.contains("files.ts:13"), "{stderr}");
+    }
 
-    let output = zut(&["run", "--allow-write", program]);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(fs::read_to_string(&target).unwrap(), "zut, ça marche 🎉");
-
-    fs::remove_dir_all(directory).unwrap();
+    let output = run(&["--allow-read", "--allow-write"]);
+    fs::remove_dir_all(&directory).unwrap();
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    let expected = [
+        "[195, 167, 97, 32, 240, 159, 142, 137, 0, 255]",
+        r#"["b", "link.txt", "one.txt", "three.txt"]"#,
+        "600 10000 20000 10",
+        "true true",
+        "true",
+        "ENOENT EEXIST",
+        "EISDIR EISDIR",
+        "[]",
+        "a/c/ /a/c true",
+    ];
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(stdout.lines().collect::<Vec<_>>(), expected);
 }
 
 #[test]
@@ -106,7 +122,7 @@ fn import_loads_modules_while_running() {
         "./nowhere.ts true",
         "./throws-early.ts true",
         "./missing-export.ts true",
-        "zut:nope true",
+        "node:nope true",
         "after",
     ];
     prints("dynamic-import.ts", &expected);
@@ -127,12 +143,12 @@ fn text_bytes_and_exit_codes() {
 
 #[test]
 fn reading_needs_permission() {
-    fails(&["run", "read.ts"], &["reading cycle needs --allow-read", "read.ts:3"]);
+    fails(&["run", "read.ts"], &["EACCES: this needs --allow-read", "read.ts:3"]);
 
     let output = zut(&["run", "--allow-read", "read.ts"]);
     let stdout = String::from_utf8_lossy(&output.stdout);
     let expected = r#"["a.ts", "b.ts", "main.ts", "slow.ts"]"#;
-    assert_eq!(stdout, format!("{expected}\nthrow new Error(\"too early\");\n"));
+    assert_eq!(stdout, format!("{expected}\nthrow new Error(\"too early\");\n30 30\n"));
 }
 
 #[test]

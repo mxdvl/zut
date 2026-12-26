@@ -10,9 +10,8 @@ use oxc_sourcemap::SourceMap;
 use std::{collections::HashSet, fs, path::Path};
 use url::Url;
 
-/// The `node:` ones hold only what Gleam's test runner needs. They aren't the
-/// start of Node compatibility.
-const BUILT_INS: [&str; 3] = ["zut:fs", "node:fs", "node:fs/promises"];
+/// Defined in `js/node.js`.
+const BUILT_INS: [&str; 4] = ["node:fs", "node:fs/promises", "node:path", "node:process"];
 
 pub struct Module {
     pub url: Url,
@@ -69,11 +68,11 @@ pub fn resolve(specifier: &str, importer: &Url) -> Result<Url> {
     if BUILT_INS.contains(&specifier) {
         return Ok(Url::parse(specifier)?);
     }
-    if ["zut:", "node:"].iter().any(|scheme| specifier.starts_with(scheme)) {
-        bail!("there is no built-in module called {specifier}");
+    if specifier.starts_with("node:") {
+        bail!("Zut doesn't have {specifier}");
     }
     if !["./", "../", "/", "file:"].iter().any(|prefix| specifier.starts_with(prefix)) {
-        bail!("can't import \"{specifier}\": use a relative path or a zut: module");
+        bail!("can't import \"{specifier}\": only relative paths and some node: modules work");
     }
 
     let url = importer.join(specifier)?;
