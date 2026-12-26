@@ -2,15 +2,14 @@
 name = "zut"
 version = "0.1.0"
 edition = "2024"
-description = "A small JavaScript and TypeScript runtime on JavaScriptCore"
+description = "A small JavaScript runtime for Gleam, on JavaScriptCore"
 license = "MIT"
 repository = "https://github.com/mxdvl/zut"
 
 [dependencies]
 anyhow = "1"
 nix = { version = "0.31", default-features = false }
-oxc = { version = "0.164", features = ["semantic", "transformer", "codegen", "ast_visit"] }
-oxc_sourcemap = "11"
+oxc = { version = "0.164", default-features = false, features = ["semantic", "ast_visit"] }
 serde_json = "1"
 url = { version = "2", features = ["serde"] }
 

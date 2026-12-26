@@ -17,16 +17,21 @@
 //! Imports are read through `$zut_0` every time, which is what keeps them live.
 //! If the module already contains `$zut_`, the prefix grows until it doesn't.
 
+use anyhow::{Result, bail};
 use oxc::{
-    allocator::Allocator,
+    allocator::{Allocator, ArenaVec},
     ast::{AstKind, ast::*},
     ast_visit::{Visit, walk},
+    diagnostics::OxcDiagnostic,
     parser::Parser,
     semantic::{Scoping, SemanticBuilder, SymbolId},
     span::{GetSpan, SourceType, Span},
     syntax::identifier::is_identifier_name,
 };
-use std::{collections::HashMap, iter};
+use std::{
+    collections::{HashMap, HashSet},
+    iter,
+};
 
 pub struct Wrapped {
     pub code: String,
@@ -46,10 +51,15 @@ pub enum Kind {
     Async,
 }
 
-pub fn wrap(code: &str) -> Wrapped {
+pub fn wrap(code: &str) -> Result<Wrapped> {
     let allocator = Allocator::default();
-    let program = Parser::new(&allocator, code, SourceType::mjs()).parse().program;
-    let scoping = SemanticBuilder::new().build(&program).semantic.into_scoping();
+    let parsed = Parser::new(&allocator, code, SourceType::mjs()).parse();
+    check(parsed.diagnostics, code)?;
+    let program = parsed.program;
+
+    let analysed = SemanticBuilder::new().with_check_syntax_error(true).build(&program);
+    check(analysed.diagnostics, code)?;
+    let scoping = analysed.semantic.into_scoping();
 
     let prefix = unused_prefix(code);
     let links = Links::read(&program, &scoping, &prefix);
@@ -59,6 +69,7 @@ pub fn wrap(code: &str) -> Wrapped {
         prefix: &prefix,
         function_depth: 0,
         kind: Kind::Sync,
+        statement_starts: HashSet::new(),
         edits: Vec::new(),
     };
     rewriter.visit_program(&program);
@@ -77,8 +88,9 @@ pub fn wrap(code: &str) -> Wrapped {
         .join(", ");
     let body = apply(code, links.edits.into_iter().chain(rewriter.edits).collect());
 
-    // Everything we add sits on the first line, so line numbers stay correct.
-    Wrapped {
+    // Everything we add around the body sits on the first line, so line numbers
+    // stay correct.
+    Ok(Wrapped {
         code: format!(
             "({keyword} ({prefix}export, {prefix}meta, {prefix}import{parameters}) {{ \"use strict\"; {prefix}export({{ {exports} }}); yield; {body}\n}})"
         ),
@@ -86,6 +98,30 @@ pub fn wrap(code: &str) -> Wrapped {
         specifiers: links.specifiers,
         required: links.required,
         stars: links.stars,
+    })
+}
+
+fn check(diagnostics: impl IntoIterator<Item = OxcDiagnostic>, code: &str) -> Result<()> {
+    let messages: Vec<String> =
+        diagnostics.into_iter().map(|error| describe(&error, code)).collect();
+
+    match messages.is_empty() {
+        true => Ok(()),
+        false => bail!("{}", messages.join("\n")),
+    }
+}
+
+/// "3:14 Unexpected token", or just the message when there is no position.
+fn describe(error: &OxcDiagnostic, code: &str) -> String {
+    let start = error.labels.first().map(|label| label.offset());
+
+    match start.and_then(|offset| code.get(..offset as usize)) {
+        Some(before) => {
+            let line = before.matches('\n').count() + 1;
+            let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+            format!("{line}:{column} {}", error.message)
+        }
+        None => error.message.to_string(),
     }
 }
 
@@ -106,13 +142,18 @@ fn apply(code: &str, mut edits: Vec<Edit>) -> String {
     edits.sort_by_key(|edit| edit.span.start);
 
     let ends = iter::once(0).chain(edits.iter().map(|edit| edit.span.end as usize));
-    let kept: String = ends
+    let edited: String = ends
         .zip(&edits)
-        .map(|(from, edit)| format!("{}{}", &code[from..edit.span.start as usize], edit.text))
+        .map(|(from, Edit { span, text })| {
+            let kept = &code[from..span.start as usize];
+            // Keep any line breaks, so that everything stays on its own line.
+            let lines = span.source_text(code).matches('\n').count();
+            format!("{kept}{text}{}", "\n".repeat(lines))
+        })
         .collect();
     let last = edits.last().map_or(0, |edit| edit.span.end as usize);
 
-    kept + &code[last..]
+    edited + &code[last..]
 }
 
 /// Everything the module's `import` and `export` statements say.
@@ -132,6 +173,10 @@ struct Links<'p> {
 impl<'p> Links<'p> {
     fn read(program: &Program, scoping: &Scoping, prefix: &'p str) -> Self {
         let mut links = Self { prefix, ..Self::default() };
+
+        if let Some(hashbang) = &program.hashbang {
+            links.replace(hashbang.span, "");
+        }
 
         // Imports are hoisted, and an export may mention one declared below it.
         for statement in &program.body {
@@ -154,7 +199,7 @@ impl<'p> Links<'p> {
 
     fn import(&mut self, import: &ImportDeclaration) {
         let index = self.specifier(&import.source);
-        self.remove(import.span);
+        self.remove_statement(import.span);
 
         for specifier in import.specifiers.iter().flatten() {
             let expression = match specifier {
@@ -176,12 +221,12 @@ impl<'p> Links<'p> {
     fn export_declaration(&mut self, export: &ExportDeclaration) {
         let names = declared_names(&export.declaration);
         self.exports.extend(names.into_iter().map(|name| (name.clone(), name)));
-        self.remove(Span::new(export.span.start, export.declaration.span().start));
+        self.replace(Span::new(export.span.start, export.declaration.span().start), "");
     }
 
     /// `export { a as b };`
     fn export_named(&mut self, export: &ExportNamedDeclaration, scoping: &Scoping) {
-        self.remove(export.span);
+        self.remove_statement(export.span);
 
         for specifier in &export.specifiers {
             let local = specifier.local.name();
@@ -197,7 +242,7 @@ impl<'p> Links<'p> {
     /// `export { a as b } from "./a.js";`
     fn export_from(&mut self, export: &ExportFromDeclaration) {
         let index = self.specifier(&export.source);
-        self.remove(export.span);
+        self.remove_statement(export.span);
 
         for specifier in &export.specifiers {
             let expression = self.require(index, &specifier.local.name());
@@ -223,11 +268,11 @@ impl<'p> Links<'p> {
 
         let local = match (name, unnamed_at) {
             (Some(name), _) => {
-                self.remove(keywords);
+                self.replace(keywords, "");
                 name.name.to_string()
             }
             (None, Some(position)) => {
-                self.remove(keywords);
+                self.replace(keywords, "");
                 self.replace(Span::new(position, position), &format!(" {default}"));
                 default
             }
@@ -241,7 +286,7 @@ impl<'p> Links<'p> {
 
     fn export_all(&mut self, export: &ExportAllDeclaration) {
         let index = self.specifier(&export.source);
-        self.remove(export.span);
+        self.remove_statement(export.span);
 
         match &export.exported {
             Some(name) => {
@@ -269,8 +314,9 @@ impl<'p> Links<'p> {
         }
     }
 
-    fn remove(&mut self, span: Span) {
-        self.replace(span, "");
+    /// The semicolon keeps the statements on either side apart.
+    fn remove_statement(&mut self, span: Span) {
+        self.replace(span, ";");
     }
 
     fn replace(&mut self, span: Span, text: &str) {
@@ -297,6 +343,8 @@ struct Rewriter<'s> {
     prefix: &'s str,
     function_depth: usize,
     kind: Kind,
+    /// Where expression statements start, if another statement may come before.
+    statement_starts: HashSet<u32>,
     edits: Vec<Edit>,
 }
 
@@ -314,7 +362,12 @@ impl Rewriter<'_> {
     fn rewrite_callee(&mut self, callee: &Expression) -> bool {
         let Expression::Identifier(identifier) = callee else { return false };
         let Some(expression) = self.imported(identifier) else { return false };
-        self.replace(identifier.span, format!("(0, {expression})"));
+        // Without a semicolon, `a⏎(0, b)()` would call `a`.
+        let start = match self.statement_starts.contains(&identifier.span.start) {
+            true => ";",
+            false => "",
+        };
+        self.replace(identifier.span, format!("{start}(0, {expression})"));
         true
     }
 
@@ -336,6 +389,15 @@ impl<'a> Visit<'a> for Rewriter<'_> {
         if matches!(kind, AstKind::Function(_) | AstKind::ArrowFunctionExpression(_)) {
             self.function_depth -= 1;
         }
+    }
+
+    fn visit_statements(&mut self, statements: &ArenaVec<'a, Statement<'a>>) {
+        let starts = statements.iter().filter_map(|statement| match statement {
+            Statement::ExpressionStatement(statement) => Some(statement.span.start),
+            _ => None,
+        });
+        self.statement_starts.extend(starts);
+        walk::walk_statements(self, statements);
     }
 
     fn visit_identifier_reference(&mut self, identifier: &IdentifierReference<'a>) {

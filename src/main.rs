@@ -1,10 +1,9 @@
-//! `zut run hello.ts`: load the modules, then run them.
+//! `zut run hello.js`: load the modules, then run them.
 
 mod files;
 mod graph;
 mod jsc;
 mod runtime;
-mod strip;
 mod wrap;
 
 use anyhow::{Result, bail};

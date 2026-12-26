@@ -3,7 +3,7 @@ gleam = "1.19.2"
 rust = { version = "1.100.1", components = "clippy,rustfmt" }
 
 [tasks.zut]
-description = "Run a file: mise run zut -- run --allow-write examples/hello.ts"
+description = "Run a file: mise run zut -- run --allow-write examples/hello.js"
 run = "cargo run --quiet --"
 
 [tasks.build]
@@ -25,8 +25,8 @@ dir = "examples/gleam"
 run = [
   "gleam format --check src test",
   "gleam build",
-  "cargo run --quiet -- run main.ts",
-  "cargo run --quiet -- run --allow-read --allow-write test.ts",
+  "cargo run --quiet -- run main.js",
+  "cargo run --quiet -- run --allow-read --allow-write test.js",
 ]
 
 [tasks.check]
