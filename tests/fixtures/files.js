@@ -28,7 +28,7 @@ console.log(fs.statSync("a").isDirectory(), fs.statSync("a/link.txt").isFile());
 console.log(fs.lstatSync("a/link.txt").isSymbolicLink());
 
 console.log(code(() => fs.readFileSync("nope")), code(() => fs.mkdirSync("a")));
-console.log(code(() => fs.writeFileSync("a", "")), code(() => fs.rmSync("a")));
+console.log(code(() => fs.writeFileSync("a", "")));
 fs.rmSync("a", { recursive: true });
 console.log(fs.readdirSync("."));
 

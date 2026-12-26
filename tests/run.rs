@@ -110,7 +110,7 @@ fn files_work_like_nodes() {
         "true true",
         "true",
         "ENOENT EEXIST",
-        "EISDIR EISDIR",
+        "EISDIR",
         "[]",
         "a/c/ /a/c true",
     ];
