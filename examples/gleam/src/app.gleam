@@ -19,7 +19,7 @@ pub fn main() {
   io.println(string.uppercase(text))
 }
 
-fn is_even(n: Int) -> Bool {
+pub fn is_even(n: Int) -> Bool {
   case n {
     0 -> True
     _ -> is_odd(n - 1)
