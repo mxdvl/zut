@@ -9,7 +9,7 @@ mise install
 mise run zut -- run --allow-write examples/hello.js
 ```
 
-[mise](https://mise.jdx.dev/) installs the tools, but not JavaScriptCore. On Debian and Ubuntu, get it with `apt install libjavascriptcoregtk-4.1-dev`. On macOS it links the system framework, which hasn't been tested yet.
+[mise](https://mise.jdx.dev/) installs the tools, but not JavaScriptCore. On Debian and Ubuntu, get it with `apt install libjavascriptcoregtk-4.1-dev`. macOS already has it.
 
 ## The idea
 
