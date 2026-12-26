@@ -190,14 +190,25 @@ sequenceDiagram
 
 Permissions are checked in Rust, so JavaScript can't get around them.
 
+## Types
+
+Zut's own JavaScript has JSDoc types, checked by TypeScript at its strictest. Nothing is compiled: the files in `src/js` run exactly as you read them.
+
+The types matter most where Rust and JavaScript meet, because no compiler sees both sides. Two lists in `src/js` describe that boundary:
+
+- **`FileResults`** in `node.js`: each file operation, and what it gives back. Its other half is `run` in `src/files.rs`.
+- **`Requests`** in `prelude.js`: each request, and its arguments. Its other half is `Action::parse` in `src/runtime.rs`.
+
+If you change one half, change the other. The checker trusts that the two agree.
+
 ## Changing things
 
 | To… | Look at |
 | --- | --- |
-| add a Node function that a package needs | `src/js/node.js`, and `src/files.rs` if it touches the disk |
+| add a Node function that a package needs | `src/js/node.js`. If it touches the disk, `src/files.rs` and `FileResults` too |
 | add a new `node:` module | `src/js/node.js`, and `BUILT_INS` in `src/graph.rs` |
 | add a global | `globals` in `src/js/prelude.js` |
-| support a new kind of request | `Action` in `src/runtime.rs` |
+| support a new kind of request | `Action` in `src/runtime.rs`, and `Requests` in `src/js/prelude.js` |
 | change how imports are rewritten | `src/wrap.rs`, then run every test |
 
-`mise run check` lints and tests Zut. `mise run gleam` runs the Gleam example and its tests.
+`mise run check` lints, checks types and tests Zut. `mise run gleam` runs the Gleam example and its tests.

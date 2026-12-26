@@ -1,5 +1,7 @@
 [tools]
 gleam = "1.19.2"
+node = "26" # only to run the type checker
+"npm:typescript" = "7.1.2"
 rust = { version = "1.100.1", components = "clippy,rustfmt" }
 
 [tasks.zut]
@@ -16,6 +18,10 @@ run = "cargo test"
 [tasks.lint]
 run = ["cargo fmt --check", "cargo clippy --all-targets -- --deny warnings"]
 
+[tasks.types]
+description = "Check the JSDoc types in src/js"
+run = "tsc --project ."
+
 [tasks.fmt]
 run = "cargo fmt"
 
@@ -30,5 +36,5 @@ run = [
 ]
 
 [tasks.check]
-description = "Lint and test"
-depends = ["lint", "test"]
+description = "Lint, check types and test"
+depends = ["lint", "types", "test"]

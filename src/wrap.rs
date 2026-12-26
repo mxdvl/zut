@@ -35,7 +35,6 @@ use std::{
 
 pub struct Wrapped {
     pub code: String,
-    pub kind: Kind,
     /// What the module imports from, without duplicates. `$zut_0` is the first.
     pub specifiers: Vec<String>,
     /// Names that must exist, with the index of the specifier they come from.
@@ -45,7 +44,7 @@ pub struct Wrapped {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Kind {
+enum Kind {
     Sync,
     /// The module uses top-level await.
     Async,
@@ -94,7 +93,6 @@ pub fn wrap(code: &str) -> Result<Wrapped> {
         code: format!(
             "({keyword} ({prefix}export, {prefix}meta, {prefix}import{parameters}) {{ \"use strict\"; {prefix}export({{ {exports} }}); yield; {body}\n}})"
         ),
-        kind: rewriter.kind,
         specifiers: links.specifiers,
         required: links.required,
         stars: links.stars,
