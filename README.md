@@ -44,23 +44,9 @@ Files are off limits without `--allow-read` or `--allow-write`. Programs see the
 
 Lines in `error.stack` are always right, but columns can be off, because Zut rewrites imports.
 
-## Reading the code
+## How it works
 
-| File | What it does |
-| --- | --- |
-| `src/main.rs` | the command line |
-| `src/graph.rs` | finds every module, and the order to run them in |
-| `src/wrap.rs` | turns a module into a generator function |
-| `src/runtime.rs` | starts modules, then loops over timers and imports |
-| `src/files.rs` | file operations, and the permission to do them |
-| `src/js/prelude.js` | the JavaScript half: modules, `console`, timers |
-| `src/js/node.js` | the parts of Node that Gleam packages use |
-| `src/js/text.js` | `TextEncoder`, `TextDecoder`, `atob` and `btoa` |
-| `src/jsc.rs` | JavaScriptCore bindings, and all the `unsafe` |
-
-JavaScriptCore's public API can't load ES modules, so Zut links them itself. Each module becomes a generator with one `yield`: everything before it sets up the exports, everything after it is the module's body. `src/wrap.rs` has an example.
-
-A call is only a tail call in strict mode, which modules always are, and never inside `try` or after `await`.
+[How Zut works](docs/how-it-works.md) explains how the parts fit together, with diagrams, and which file to change for what.
 
 ## Tests
 
