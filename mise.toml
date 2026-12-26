@@ -1,0 +1,29 @@
+[tools]
+gleam = "1.19.2"
+rust = { version = "1.100.1", components = "clippy,rustfmt" }
+
+[tasks.zut]
+description = "Run a file: mise run zut -- run --allow-write examples/hello.ts"
+run = "cargo run --quiet --"
+
+[tasks.build]
+description = "Optimised binary, in target/release/zut"
+run = "cargo build --release"
+
+[tasks.test]
+run = "cargo test"
+
+[tasks.lint]
+run = ["cargo fmt --check", "cargo clippy --all-targets -- --deny warnings"]
+
+[tasks.fmt]
+run = "cargo fmt"
+
+[tasks.gleam]
+description = "Build the Gleam example and run it on zut"
+dir = "examples/gleam"
+run = ["gleam build", "cargo run --quiet -- run main.ts"]
+
+[tasks.check]
+description = "Lint and test"
+depends = ["lint", "test"]
