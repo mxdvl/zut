@@ -9,7 +9,7 @@ mise install
 mise run zut -- run --allow-write examples/hello.js
 ```
 
-[mise](https://mise.jdx.dev/) installs Rust and Gleam, but not JavaScriptCore. On Debian and Ubuntu, get it with `apt install libjavascriptcoregtk-4.1-dev`. On macOS it links the system framework, which hasn't been tested yet.
+[mise](https://mise.jdx.dev/) installs the tools, but not JavaScriptCore. On Debian and Ubuntu, get it with `apt install libjavascriptcoregtk-4.1-dev`. On macOS it links the system framework, which hasn't been tested yet.
 
 ## The idea
 
@@ -50,7 +50,7 @@ Lines in `error.stack` are always right, but columns can be off, because Zut rew
 
 ## Tests
 
-`mise run check` lints and tests.
+`mise run check` lints, checks types and tests.
 
 ## Licence
 

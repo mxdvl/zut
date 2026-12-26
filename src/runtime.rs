@@ -4,7 +4,6 @@ use crate::{
     files::{self, FileOperation, Options},
     graph::{self, Module},
     jsc::{Context, Exception, Native, Value},
-    wrap::Kind,
 };
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value as Json, json};
@@ -219,7 +218,6 @@ impl<'c> Prelude<'c> {
         let details = json!({
             "id": module.url,
             "main": is_entry,
-            "kind": match module.wrapped.kind { Kind::Sync => "sync", Kind::Async => "async" },
             "dependencies": module.dependencies,
             "required": module.wrapped.required,
             "stars": module.wrapped.stars,
